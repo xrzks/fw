@@ -59,3 +59,7 @@ fail-fast = false
 no-gitignore = false
 debug = false
 ```
+
+## License
+
+[MIT](LICENSE)
