@@ -3,8 +3,6 @@ package config
 import (
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -17,6 +15,7 @@ type Config struct {
 	Debug       bool     `toml:"debug" json:"debug"`
 	NoGitignore bool     `toml:"no-gitignore" json:"noGitignore"`
 	FailFast    bool     `toml:"fail-fast" json:"failFast"`
+	Restart     bool     `toml:"restart" json:"restart"`
 }
 
 func Load(path string) (*Config, error) {
@@ -41,21 +40,4 @@ func FindAndLoad() (*Config, error) {
 		}
 	}
 	return nil, nil
-}
-
-func LoadGitignore(configDir string) []string {
-	data, err := os.ReadFile(filepath.Join(configDir, ".gitignore"))
-	if err != nil {
-		return []string{}
-	}
-
-	var patterns []string
-	for line := range strings.SplitSeq(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		patterns = append(patterns, line)
-	}
-	return patterns
 }

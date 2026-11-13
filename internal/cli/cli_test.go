@@ -3,12 +3,14 @@ package cli
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/log"
 	"github.com/urfave/cli/v3"
 	"github.com/xrzks/fw/internal/config"
+	"github.com/xrzks/fw/internal/ignore"
 )
 
 func TestNewCommand(t *testing.T) {
@@ -23,8 +25,8 @@ func TestNewCommand(t *testing.T) {
 	if cmd.Action == nil {
 		t.Error("expected action to be set")
 	}
-	if len(cmd.Flags) != 7 {
-		t.Errorf("expected 7 flags, got %d", len(cmd.Flags))
+	if len(cmd.Flags) != 8 {
+		t.Errorf("expected 8 flags, got %d", len(cmd.Flags))
 	}
 }
 
@@ -38,7 +40,7 @@ func TestRunFlags(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"command", "c", "config", "C", "debug", "D", "extension", "e", "ignore", "i"} {
+	for _, name := range []string{"command", "c", "config", "C", "debug", "D", "extension", "e", "ignore", "i", "restart", "r"} {
 		if !found[name] {
 			t.Errorf("expected flag %q to be defined", name)
 		}
@@ -202,15 +204,15 @@ func TestResolveIgnoreMerge(t *testing.T) {
 	})
 	cfg := &config.Config{Ignore: []string{"node_modules", ".git"}}
 
-	matcher, _ := resolveIgnore(cmd, cfg, log.New(os.Stderr))
+	matcher := mustResolveIgnore(t, cmd, cfg, t.TempDir())
 
-	if !matcher.Match("node_modules") {
+	if !matcher.Match("node_modules", true) {
 		t.Error("expected config ignore 'node_modules' to match")
 	}
-	if !matcher.Match("app.log") {
+	if !matcher.Match("app.log", false) {
 		t.Error("expected CLI ignore '*.log' to match")
 	}
-	if matcher.Match("main.go") {
+	if matcher.Match("main.go", false) {
 		t.Error("expected 'main.go' to not match")
 	}
 }
@@ -219,9 +221,9 @@ func TestResolveIgnoreConfigOnly(t *testing.T) {
 	cmd := newTestCmd(t, nil)
 	cfg := &config.Config{Ignore: []string{"node_modules"}}
 
-	matcher, _ := resolveIgnore(cmd, cfg, log.New(os.Stderr))
+	matcher := mustResolveIgnore(t, cmd, cfg, t.TempDir())
 
-	if !matcher.Match("node_modules") {
+	if !matcher.Match("node_modules", true) {
 		t.Error("expected config ignore to match")
 	}
 }
@@ -231,12 +233,12 @@ func TestResolveIgnoreCLIOnly(t *testing.T) {
 		"ignore": {"*.log"},
 	})
 
-	matcher, _ := resolveIgnore(cmd, nil, log.New(os.Stderr))
+	matcher := mustResolveIgnore(t, cmd, nil, t.TempDir())
 
-	if !matcher.Match("app.log") {
+	if !matcher.Match("app.log", false) {
 		t.Error("expected CLI ignore to match")
 	}
-	if matcher.Match("node_modules") {
+	if matcher.Match("node_modules", true) {
 		t.Error("expected 'node_modules' to not match")
 	}
 }
@@ -244,9 +246,90 @@ func TestResolveIgnoreCLIOnly(t *testing.T) {
 func TestResolveIgnoreNone(t *testing.T) {
 	cmd := newTestCmd(t, nil)
 
-	matcher, _ := resolveIgnore(cmd, nil, log.New(os.Stderr))
+	matcher := mustResolveIgnore(t, cmd, nil, t.TempDir())
 
-	if matcher.Match("anything") {
+	if matcher.Match("anything", false) {
 		t.Error("expected nothing to match with no patterns")
+	}
+}
+
+func mustResolveIgnore(t *testing.T, cmd *cli.Command, cfg *config.Config, path string) *ignore.Matcher {
+	t.Helper()
+	matcher, err := resolveIgnore(cmd, cfg, path, log.New(os.Stderr))
+	if err != nil {
+		t.Fatalf("resolveIgnore: %v", err)
+	}
+	return matcher
+}
+
+func TestResolveIgnoreGitDirByDefault(t *testing.T) {
+	matcher := mustResolveIgnore(t, newTestCmd(t, nil), nil, t.TempDir())
+
+	if !matcher.Match(".git", true) {
+		t.Error("expected .git to be ignored by default")
+	}
+	if !matcher.Match(".git/index", false) {
+		t.Error("expected files in .git to be ignored by default")
+	}
+}
+
+func TestResolveIgnoreReadsGitignoreFromWatchedPath(t *testing.T) {
+	cwd := t.TempDir()
+	watched := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, ".gitignore"), []byte("*.go\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(watched, ".gitignore"), []byte("*.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+
+	matcher := mustResolveIgnore(t, newTestCmd(t, nil), nil, watched)
+
+	if !matcher.Match("app.log", false) {
+		t.Error("expected .gitignore in the watched path to apply")
+	}
+	if matcher.Match("main.go", false) {
+		t.Error("expected .gitignore in the working directory to be ignored")
+	}
+}
+
+func TestResolveIgnoreFlagOverridesGitignore(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newTestCmd(t, map[string][]string{"ignore": {"!keep.log"}})
+
+	matcher := mustResolveIgnore(t, cmd, nil, dir)
+
+	if !matcher.Match("app.log", false) {
+		t.Error("expected .gitignore pattern to match")
+	}
+	if matcher.Match("keep.log", false) {
+		t.Error("expected --ignore negation to override .gitignore")
+	}
+}
+
+func TestResolveIgnoreNoGitignore(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	matcher := mustResolveIgnore(t, newTestCmd(t, nil), &config.Config{NoGitignore: true}, dir)
+
+	if matcher.Match("app.log", false) {
+		t.Error("expected .gitignore to be skipped")
+	}
+}
+
+func TestResolveBool(t *testing.T) {
+	if !resolveBool(newTestCmd(t, nil), "restart", true) {
+		t.Error("expected config value when flag is not set")
+	}
+	cmd := newTestCmd(t, map[string][]string{"restart": {"false"}})
+	if resolveBool(cmd, "restart", true) {
+		t.Error("expected flag to override config value")
 	}
 }

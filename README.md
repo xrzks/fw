@@ -30,6 +30,9 @@ fw -i vendor -c "go build ./..."
 
 # stop on first command failure
 fw -f -c "go build ./..." -c "go test ./..."
+
+# run a long-lived process and restart it on every change
+fw -r -e .go -c "go run ./cmd/server"
 ```
 
 ## Options
@@ -42,7 +45,31 @@ fw -f -c "go build ./..." -c "go test ./..."
 | `--config <path>`    | `-C`  | Path to config file                               |
 | `--no-gitignore`     |       | Disable automatic `.gitignore` loading            |
 | `--fail-fast`        | `-f`  | Stop subsequent commands on first failure         |
+| `--restart`          | `-r`  | Run on start, restart running commands on change  |
 | `--debug`            | `-D`  | Enable debug logging                              |
+
+## Restart mode
+
+By default, commands run to completion and changes made while they run
+trigger another run afterwards. With `--restart`, commands also run once on
+startup, and every change stops the running commands (SIGTERM to the whole
+process group, SIGKILL after 5s) before starting them again. Use it for
+servers and other processes that don't exit on their own.
+
+## Ignoring files
+
+Ignore rules use `.gitignore` syntax, including `**`, `!` negation and
+trailing-slash directory patterns. They are applied in this order, with later
+rules taking precedence:
+
+1. `.git` (always ignored)
+2. `.git/info/exclude` and every `.gitignore` in the enclosing repository that
+   applies to the watched path, including nested ones (skip with
+   `--no-gitignore`)
+3. `ignore` from the config file
+4. `--ignore` flags
+
+Patterns from the config file and flags are relative to the watched path.
 
 ## Config file
 
@@ -54,8 +81,9 @@ and run in order.
 path = "."
 commands = ["go test ./..."]
 extensions = [".go"]
-ignore = ["vendor", ".git"]
+ignore = ["vendor"]
 fail-fast = false
+restart = false
 no-gitignore = false
 debug = false
 ```

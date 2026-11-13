@@ -2,6 +2,7 @@ package watcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,42 +25,41 @@ type WatchOptions struct {
 	Ignorer    *ignore.Matcher
 	Logger     *log.Logger
 	FailFast   bool
-
-	normalizedExtensions map[string]bool
+	// Restart runs the commands on startup and, on every change, stops the
+	// still-running commands before starting them again.
+	Restart bool
 }
 
 func Watch(ctx context.Context, opts WatchOptions) error {
 	path := opts.Path
 	commands := opts.Commands
-	extensions := opts.Extensions
 	ignorer := opts.Ignorer
 	logger := opts.Logger
 	failFast := opts.FailFast
 
-	normalizedExts := normalizeExtensions(extensions)
-	logger.Debugf("Starting watcher with path: %s, debounce: %dms", path, debounceMs)
-
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return fmt.Errorf("failed to create watcher: %w", err)
-	}
-
-	logger.Debug("Created fsnotify watcher")
+	normalizedExts := normalizeExtensions(opts.Extensions)
+	logger.Debugf("Starting watcher with path: %s, debounce: %dms, restart: %v", path, debounceMs, opts.Restart)
 
 	pt, err := getPathType(path)
 	if err != nil {
 		return err
 	}
 
-	var watchedCount int
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return fmt.Errorf("failed to create watcher: %w", err)
+	}
+	defer watcher.Close()
+
+	logger.Debug("Created fsnotify watcher")
+
 	if pt == "file" {
 		if err := watcher.Add(path); err != nil {
 			return fmt.Errorf("failed to watch path %q: %w", path, err)
 		}
-		watchedCount = 1
 		logger.Infof("Watching %s: %s", pt, path)
 	} else {
-		watchedCount, err = addWatchDir(watcher, path, ignorer, logger)
+		watchedCount, err := addWatchDir(watcher, path, ignorer, logger)
 		if err != nil {
 			return fmt.Errorf("failed to watch path %q: %w", path, err)
 		}
@@ -67,83 +67,121 @@ func Watch(ctx context.Context, opts WatchOptions) error {
 	}
 
 	var running atomic.Bool
+	var onChange func(fsnotify.Event)
+	if opts.Restart {
+		r := &restarter{ctx: ctx, commands: commands, failFast: failFast, logger: logger}
+		defer r.stop()
+		r.start(fsnotify.Event{})
+		onChange = r.start
+	} else {
+		onChange = func(event fsnotify.Event) {
+			running.Store(true)
+			defer running.Store(false)
+			if err := runCommands(ctx, commands, event, failFast); err != nil {
+				logger.Errorf("Command failed: %v", err)
+			}
+		}
+	}
+
 	debouncer := NewDebouncer(ctx, time.Duration(debounceMs)*time.Millisecond, func(event fsnotify.Event) {
 		logger.Debugf("Debounce settled, executing callback for: %s (%v)", event.Name, event.Op)
-		running.Store(true)
-		defer running.Store(false)
-		if err := runCommands(ctx, commands, event, failFast); err != nil {
-			logger.Errorf("Command failed: %v", err)
-		}
+		onChange(event)
 	})
 	defer debouncer.Stop()
 
+	for {
+		select {
+		case <-ctx.Done():
+			logger.Info("Stopping watcher...")
+			return nil
+		case event, ok := <-watcher.Events:
+			if !ok {
+				return nil
+			}
+			if !running.Load() {
+				logger.Debugf("Received event: %s (%v)", event.Name, event.Op)
+			}
+
+			eventRel, err := filepath.Rel(path, event.Name)
+			if err != nil {
+				logger.Warnf("Failed to compute relative path for %q: %v", event.Name, err)
+				eventRel = event.Name
+			}
+
+			info, statErr := os.Stat(event.Name)
+			isDir := statErr == nil && info.IsDir()
+
+			if isDir && event.Has(fsnotify.Create) {
+				if ignorer.Match(eventRel, true) {
+					logger.Debugf("Skipping ignored new directory %q", eventRel)
+					continue
+				}
+				count, err := addWatchDir(watcher, event.Name, ignorer, logger)
+				if err != nil {
+					logger.Errorf("Failed to watch new directory %q: %v", event.Name, err)
+				} else {
+					logger.Debugf("Watching new directory: %s (%d subdirectories)", event.Name, count)
+				}
+			}
+
+			if !matchExtension(event.Name, normalizedExts) {
+				logger.Debugf("Skipping event: extension filter did not match %s", event.Name)
+				continue
+			}
+
+			if ignorer.Match(eventRel, isDir) {
+				logger.Debugf("Skipping event: ignore pattern matched %s", eventRel)
+				continue
+			}
+			debouncer.Trigger(event)
+		case err, ok := <-watcher.Errors:
+			if !ok {
+				return nil
+			}
+			if errors.Is(err, fsnotify.ErrEventOverflow) {
+				// Some changes were dropped, so rerun to be safe.
+				logger.Warnf("Watcher event queue overflowed, some changes may have been missed")
+				debouncer.Trigger(fsnotify.Event{Name: path})
+				continue
+			}
+			logger.Errorf("Watcher error: %v", err)
+		}
+	}
+}
+
+// restarter runs the commands in the background and cancels the previous run
+// whenever a new one is started. It is not safe for concurrent use; start is
+// only called from the debouncer goroutine after the initial run.
+type restarter struct {
+	ctx      context.Context
+	commands []string
+	failFast bool
+	logger   *log.Logger
+
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (r *restarter) start(event fsnotify.Event) {
+	r.stop()
+	ctx, cancel := context.WithCancel(r.ctx)
 	done := make(chan struct{})
-	errCh := make(chan error, 1)
+	r.cancel, r.done = cancel, done
 	go func() {
 		defer close(done)
-		for {
-			select {
-			case <-ctx.Done():
-				logger.Info("Stopping watcher...")
-				return
-			case event, ok := <-watcher.Events:
-				if !ok {
-					return
-				}
-				if !running.Load() {
-					logger.Debugf("Received event: %s (%v)", event.Name, event.Op)
-				}
-
-				eventRel, err := filepath.Rel(path, event.Name)
-				if err != nil {
-					logger.Warnf("Failed to compute relative path for %q: %v", event.Name, err)
-					eventRel = event.Name
-				}
-
-				if event.Has(fsnotify.Create) {
-					if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-						if ignorer.Match(eventRel) {
-							logger.Debugf("Skipping ignored new directory %q", eventRel)
-							continue
-						}
-						count, err := addWatchDir(watcher, event.Name, ignorer, logger)
-						if err != nil {
-							logger.Errorf("Failed to watch new directory %q: %v", event.Name, err)
-						} else {
-							logger.Debugf("Watching new directory: %s (%d subdirectories)", event.Name, count)
-						}
-					}
-				}
-
-				if !matchExtension(event.Name, normalizedExts) {
-					logger.Debugf("Skipping event: extension filter did not match %s", event.Name)
-					continue
-				}
-
-				if ignorer.Match(eventRel) {
-					logger.Debugf("Skipping event: ignore pattern matched %s", eventRel)
-					continue
-				}
-				debouncer.Trigger(event)
-			case err, ok := <-watcher.Errors:
-				if !ok {
-					return
-				}
-				logger.Errorf("Watcher error: %v", err)
-				watcher.Close()
-				errCh <- err
-				return
-			}
+		if err := runCommands(ctx, r.commands, event, r.failFast); err != nil && ctx.Err() == nil {
+			r.logger.Errorf("Command failed: %v", err)
 		}
 	}()
+}
 
-	<-done
-	select {
-	case err := <-errCh:
-		return err
-	default:
-		return nil
+func (r *restarter) stop() {
+	if r.cancel == nil {
+		return
 	}
+	r.cancel()
+	<-r.done
+	r.cancel, r.done = nil, nil
 }
 
 func getPathType(path string) (string, error) {
@@ -158,7 +196,8 @@ func getPathType(path string) (string, error) {
 }
 
 func addWatchDir(watcher *fsnotify.Watcher, root string, ignorer *ignore.Matcher, logger *log.Logger) (int, error) {
-	var count int
+	var count, failed int
+	var firstErr error
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			logger.Debugf("Skipping inaccessible path %q: %v", path, err)
@@ -168,17 +207,24 @@ func addWatchDir(watcher *fsnotify.Watcher, root string, ignorer *ignore.Matcher
 			return nil
 		}
 		rel, relErr := filepath.Rel(root, path)
-		if relErr == nil && rel != "." && ignorer.Match(rel) {
+		if relErr == nil && rel != "." && ignorer.Match(rel, true) {
 			logger.Debugf("Skipping ignored directory %q", rel)
 			return filepath.SkipDir
 		}
 		if err := watcher.Add(path); err != nil {
 			logger.Debugf("Skipping unwatchable directory %q: %v", path, err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s: %w", path, err)
+			}
+			failed++
 			return nil
 		}
 		count++
 		return nil
 	})
+	if failed > 0 {
+		logger.Warnf("Could not watch %d directories, changes there will be missed (first error: %v)", failed, firstErr)
+	}
 	return count, err
 }
 
@@ -203,12 +249,16 @@ func matchExtension(name string, extSet map[string]bool) bool {
 }
 
 func runCommands(ctx context.Context, commands []string, event fsnotify.Event, failFast bool) error {
+	header := "--- starting ---"
+	if event.Name != "" {
+		header = fmt.Sprintf("--- change detected: %s (%v) ---", event.Name, event.Op)
+	}
 	if len(commands) == 0 {
-		fmt.Printf("\n--- change detected: %s (%v) --- (no commands configured)\n", event.Name, event.Op)
+		fmt.Printf("\n%s (no commands configured)\n", header)
 		return nil
 	}
 
-	fmt.Printf("\n--- change detected: %s (%v) ---\n", event.Name, event.Op)
+	fmt.Printf("\n%s\n", header)
 	var lastErr error
 	for i, cmd := range commands {
 		select {
@@ -222,8 +272,13 @@ func runCommands(ctx context.Context, commands []string, event fsnotify.Event, f
 		command := exec.CommandContext(ctx, "sh", "-c", cmd)
 		command.Stdout = os.Stdout
 		command.Stderr = os.Stderr
+		setProcessGroup(command)
 
 		if err := command.Run(); err != nil {
+			if ctx.Err() != nil {
+				fmt.Printf("[%d/%d] stopped\n", i+1, len(commands))
+				return ctx.Err()
+			}
 			fmt.Printf("[%d/%d] failed: %v\n", i+1, len(commands), err)
 			if failFast {
 				return fmt.Errorf("command %q: %w", cmd, err)

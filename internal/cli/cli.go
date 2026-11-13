@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"os"
+	"path/filepath"
 
 	"github.com/charmbracelet/log"
 	"github.com/urfave/cli/v3"
@@ -54,6 +55,11 @@ func New() *cli.Command {
 				Aliases: []string{"f"},
 				Usage:   "stop running subsequent commands on first failure",
 			},
+			&cli.BoolFlag{
+				Name:    "restart",
+				Aliases: []string{"r"},
+				Usage:   "run commands on start and restart them on change, for long-running processes like servers",
+			},
 		},
 		Arguments: []cli.Argument{
 			&cli.StringArg{
@@ -74,7 +80,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	logger := newLogger(cmd, cfg)
 
 	if cfg != nil {
-		logger.Debug("Config loaded", "path", cfg.Path, "commands", cfg.Commands, "extensions", cfg.Extensions, "ignore", cfg.Ignore, "no-gitignore", cfg.NoGitignore, "fail-fast", cfg.FailFast, "debug", cfg.Debug)
+		logger.Debug("Config loaded", "path", cfg.Path, "commands", cfg.Commands, "extensions", cfg.Extensions, "ignore", cfg.Ignore, "no-gitignore", cfg.NoGitignore, "fail-fast", cfg.FailFast, "restart", cfg.Restart, "debug", cfg.Debug)
 	} else {
 		logger.Debug("No config file found, using defaults")
 	}
@@ -82,10 +88,14 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	path := resolvePath(cmd, cfg)
 	commands := resolveCommands(cmd, cfg)
 	extensions := resolveExtensions(cmd, cfg)
-	ignorer, ignorePatterns := resolveIgnore(cmd, cfg, logger)
-	failFast := resolveFailFast(cmd, cfg)
+	ignorer, err := resolveIgnore(cmd, cfg, path, logger)
+	if err != nil {
+		return err
+	}
+	failFast := resolveBool(cmd, "fail-fast", cfg != nil && cfg.FailFast)
+	restart := resolveBool(cmd, "restart", cfg != nil && cfg.Restart)
 
-	logger.Debug("Resolved config", "path", path, "commands", commands, "extensions", extensions, "ignore-patterns", ignorePatterns, "fail-fast", failFast)
+	logger.Debug("Resolved config", "path", path, "commands", commands, "extensions", extensions, "fail-fast", failFast, "restart", restart)
 
 	return watcher.Watch(ctx, watcher.WatchOptions{
 		Path:       path,
@@ -94,6 +104,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		Ignorer:    ignorer,
 		Logger:     logger,
 		FailFast:   failFast,
+		Restart:    restart,
 	})
 }
 
@@ -132,38 +143,44 @@ func resolveExtensions(cmd *cli.Command, cfg *config.Config) []string {
 	return extensions
 }
 
-func resolveIgnore(cmd *cli.Command, cfg *config.Config, logger *log.Logger) (*ignore.Matcher, []string) {
-	var patterns []string
-	if cfg != nil {
-		patterns = append(patterns, cfg.Ignore...)
+// resolveIgnore builds the matcher for path. Patterns are applied in order of
+// increasing priority: the built-in .git, .gitignore files, the config file,
+// then --ignore flags.
+func resolveIgnore(cmd *cli.Command, cfg *config.Config, path string, logger *log.Logger) (*ignore.Matcher, error) {
+	root := path
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		root = filepath.Dir(path)
 	}
-	noGitignore := cmd.Bool("no-gitignore")
-	if !noGitignore && cfg != nil {
-		noGitignore = cfg.NoGitignore
+	m, err := ignore.NewForRoot(root)
+	if err != nil {
+		return nil, err
 	}
-	if !noGitignore {
-		gitignoreDir := "."
-		if cfg != nil && cfg.Path != "" {
-			gitignoreDir = cfg.Path
-		}
-		gitignorePatterns := config.LoadGitignore(gitignoreDir)
-		logger.Debugf("Loaded %d patterns from .gitignore in %s", len(gitignorePatterns), gitignoreDir)
-		patterns = append(patterns, gitignorePatterns...)
-	} else {
+	m.Add([]string{".git"})
+
+	if resolveBool(cmd, "no-gitignore", cfg != nil && cfg.NoGitignore) {
 		logger.Debug(".gitignore loading disabled")
+	} else {
+		n, err := m.AddGitignore()
+		if err != nil {
+			logger.Warnf("Failed to read .gitignore files: %v", err)
+		}
+		logger.Debugf("Loaded %d .gitignore patterns for %s", n, root)
 	}
-	patterns = append(patterns, cmd.StringSlice("ignore")...)
-	return ignore.New(patterns), patterns
+
+	if cfg != nil {
+		m.Add(cfg.Ignore)
+	}
+	m.Add(cmd.StringSlice("ignore"))
+	return m, nil
 }
 
-func resolveFailFast(cmd *cli.Command, cfg *config.Config) bool {
-	if cmd.IsSet("fail-fast") {
-		return cmd.Bool("fail-fast")
+// resolveBool returns the flag value when set on the command line, otherwise
+// the config file value.
+func resolveBool(cmd *cli.Command, name string, fromConfig bool) bool {
+	if cmd.IsSet(name) {
+		return cmd.Bool(name)
 	}
-	if cfg != nil {
-		return cfg.FailFast
-	}
-	return false
+	return fromConfig
 }
 
 func newLogger(cmd *cli.Command, cfg *config.Config) *log.Logger {

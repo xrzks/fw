@@ -156,40 +156,6 @@ func TestFindNoConfig(t *testing.T) {
 	}
 }
 
-func TestLoadGitignoreFiltersCommentsAndBlankLines(t *testing.T) {
-	dir := t.TempDir()
-
-	gitignoreContent := `# Build output
-/build
-
-# Dependencies
-node_modules
-`
-	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(gitignoreContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	patterns := LoadGitignore(dir)
-
-	expected := []string{"/build", "node_modules"}
-	if len(patterns) != len(expected) {
-		t.Fatalf("expected %d patterns, got %d: %v", len(expected), len(patterns), patterns)
-	}
-	for i, exp := range expected {
-		if patterns[i] != exp {
-			t.Errorf("pattern[%d]: expected %q, got %q", i, exp, patterns[i])
-		}
-	}
-}
-
-func TestLoadGitignoreNoFile(t *testing.T) {
-	dir := t.TempDir()
-	patterns := LoadGitignore(dir)
-	if len(patterns) != 0 {
-		t.Errorf("expected no patterns, got %v", patterns)
-	}
-}
-
 func TestLoadGitignoreWithConfig(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "fw.toml")
@@ -233,5 +199,19 @@ func TestFindFwTomlPreferredOverHidden(t *testing.T) {
 	}
 	if cfg.Path != "./explicit" {
 		t.Errorf("expected fw.toml to take precedence, got %q", cfg.Path)
+	}
+}
+
+func TestLoadRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fw.toml")
+	if err := os.WriteFile(path, []byte("restart = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if !cfg.Restart {
+		t.Error("expected restart to be true")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -427,6 +428,51 @@ func waitForFile(path string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(path); err == nil {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return os.ErrNotExist
+}
+
+func TestWatchRestartRunsOnStartAndRestarts(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(t.TempDir(), "runs")
+	commands := []string{"echo run >> " + out + " && sleep 30"}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Watch(ctx, WatchOptions{Path: dir, Commands: commands, Restart: true, Ignorer: newTestIgnorer(), Logger: newTestLogger()})
+	}()
+
+	if err := waitForLines(out, 1, 2*time.Second); err != nil {
+		t.Fatalf("command did not run on startup: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForLines(out, 2, 3*time.Second); err != nil {
+		t.Fatalf("command was not restarted after change: %v", err)
+	}
+
+	start := time.Now()
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Watch returned error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("shutdown took %v, running command was not stopped", elapsed)
+	}
+}
+
+func waitForLines(path string, n int, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(path); err == nil && strings.Count(string(data), "\n") >= n {
 			return nil
 		}
 		time.Sleep(50 * time.Millisecond)
