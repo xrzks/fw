@@ -54,18 +54,18 @@ fw -r -e .go -c "go run ./cmd/server"
 
 ## Command output
 
-Command output is hidden by default. When a command fails, its captured
-stdout and stderr are printed to stderr. Pass `--show-output` to stream output
-as commands run. Only the last ~1 MiB of hidden output is kept per command, so
+Command output is hidden by default. When a command fails, its captured stdout
+and stderr are printed to stderr. Pass `--show-output` to stream output as
+commands run. Only the last ~1 MiB of hidden output is kept per command, so
 long-running processes in restart mode don't use more and more memory.
 
 ## Restart mode
 
-By default, commands run to completion and changes made while they run
-trigger another run afterwards. With `--restart`, commands also run once on
-startup, and every change stops the running commands (SIGTERM to the whole
-process group, SIGKILL after 5s) before starting them again. Use it for
-servers and other processes that don't exit on their own.
+By default, commands run to completion and changes made while they run trigger
+another run afterwards. With `--restart`, commands also run once on startup, and
+every change stops the running commands (SIGTERM to the whole process group,
+SIGKILL after 5s) before starting them again. Use it for servers and other
+processes that don't exit on their own.
 
 ## Ignoring files
 

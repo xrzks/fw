@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/charmbracelet/log"
 	"github.com/urfave/cli/v3"
@@ -77,49 +78,78 @@ func New() *cli.Command {
 }
 
 func run(ctx context.Context, cmd *cli.Command) error {
-	cfg, err := loadConfig(cmd)
+	cfg, cfgFile, err := loadConfig(cmd)
 	if err != nil {
 		return err
 	}
 
 	logger := newLogger(cmd, cfg)
 
-	if cfg != nil {
-		logger.Debug("Config loaded", "path", cfg.Path, "commands", cfg.Commands, "extensions", cfg.Extensions, "ignore", cfg.Ignore, "no-gitignore", cfg.NoGitignore, "fail-fast", cfg.FailFast, "restart", cfg.Restart, "show-output", cfg.ShowOutput, "debug", cfg.Debug)
-	} else {
-		logger.Debug("No config file found, using defaults")
-	}
-
 	path := resolvePath(cmd, cfg)
-	commands := resolveCommands(cmd, cfg)
-	extensions := resolveExtensions(cmd, cfg)
 	ignorer, err := resolveIgnore(cmd, cfg, path, logger)
 	if err != nil {
 		return err
 	}
-	failFast := resolveBool(cmd, "fail-fast", cfg != nil && cfg.FailFast)
-	restart := resolveBool(cmd, "restart", cfg != nil && cfg.Restart)
-	showOutput := resolveBool(cmd, "show-output", cfg != nil && cfg.ShowOutput)
-
-	logger.Debug("Resolved config", "path", path, "commands", commands, "extensions", extensions, "fail-fast", failFast, "restart", restart, "show-output", showOutput)
-
-	return watcher.Watch(ctx, watcher.WatchOptions{
+	opts := watcher.WatchOptions{
 		Path:       path,
-		Commands:   commands,
-		Extensions: extensions,
+		Commands:   resolveCommands(cmd, cfg),
+		Extensions: resolveExtensions(cmd, cfg),
 		Ignorer:    ignorer,
 		Logger:     logger,
-		FailFast:   failFast,
-		Restart:    restart,
-		ShowOutput: showOutput,
-	})
+		FailFast:   resolveBool(cmd, "fail-fast", cfg != nil && cfg.FailFast),
+		Restart:    resolveBool(cmd, "restart", cfg != nil && cfg.Restart),
+		ShowOutput: resolveBool(cmd, "show-output", cfg != nil && cfg.ShowOutput),
+	}
+
+	logSettings(logger, cfgFile, opts, resolveIgnorePatterns(cmd, cfg), resolveBool(cmd, "no-gitignore", cfg != nil && cfg.NoGitignore))
+
+	return watcher.Watch(ctx, opts)
 }
 
-func loadConfig(cmd *cli.Command) (*config.Config, error) {
-	if configPath := cmd.String("config"); configPath != "" {
-		return config.Load(configPath)
+// loadConfig returns the config and the file it was loaded from. Both are
+// empty when no config file is given or found.
+func loadConfig(cmd *cli.Command) (*config.Config, string, error) {
+	file := cmd.String("config")
+	if file == "" {
+		file = config.Find()
 	}
-	return config.FindAndLoad()
+	if file == "" {
+		return nil, "", nil
+	}
+	cfg, err := config.Load(file)
+	return cfg, file, err
+}
+
+// logSettings logs every setting that differs from its default, so it's clear
+// what fw is about to do without reading the config file and flags.
+func logSettings(logger *log.Logger, cfgFile string, opts watcher.WatchOptions, ignore []string, noGitignore bool) {
+	if cfgFile != "" {
+		logger.Infof("Config: %s", cfgFile)
+	}
+	for _, c := range opts.Commands {
+		logger.Infof("Command: %s", c)
+	}
+	if len(opts.Extensions) > 0 {
+		logger.Infof("Extensions: %s", strings.Join(opts.Extensions, ", "))
+	}
+	if len(ignore) > 0 {
+		logger.Infof("Ignore: %s", strings.Join(ignore, ", "))
+	}
+	if noGitignore {
+		logger.Info("Gitignore: off")
+	}
+	if opts.Restart {
+		logger.Info("Restart: on")
+	}
+	if opts.FailFast {
+		logger.Info("Fail fast: on")
+	}
+	if opts.ShowOutput {
+		logger.Info("Show output: on")
+	}
+	if logger.GetLevel() == log.DebugLevel {
+		logger.Info("Debug: on")
+	}
 }
 
 func resolvePath(cmd *cli.Command, cfg *config.Config) string {
@@ -150,6 +180,17 @@ func resolveExtensions(cmd *cli.Command, cfg *config.Config) []string {
 	return extensions
 }
 
+// resolveIgnorePatterns returns the user-supplied ignore patterns from the
+// config file and --ignore flags.
+func resolveIgnorePatterns(cmd *cli.Command, cfg *config.Config) []string {
+	var patterns []string
+	if cfg != nil {
+		patterns = append(patterns, cfg.Ignore...)
+	}
+	patterns = append(patterns, cmd.StringSlice("ignore")...)
+	return patterns
+}
+
 // resolveIgnore builds the matcher for path. Patterns are applied in order of
 // increasing priority: the built-in .git, .gitignore files, the config file,
 // then --ignore flags.
@@ -174,10 +215,7 @@ func resolveIgnore(cmd *cli.Command, cfg *config.Config, path string, logger *lo
 		logger.Debugf("Loaded %d .gitignore patterns for %s", n, root)
 	}
 
-	if cfg != nil {
-		m.Add(cfg.Ignore)
-	}
-	m.Add(cmd.StringSlice("ignore"))
+	m.Add(resolveIgnorePatterns(cmd, cfg))
 	return m, nil
 }
 

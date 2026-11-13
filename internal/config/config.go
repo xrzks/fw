@@ -33,12 +33,21 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-func FindAndLoad() (*Config, error) {
+// Find returns the first config file found in the working directory, or ""
+// if there is none.
+func Find() string {
 	candidates := []string{"fw.toml", ".fw.toml"}
 	for _, name := range candidates {
 		if _, err := os.Stat(name); err == nil {
-			return Load(name)
+			return name
 		}
+	}
+	return ""
+}
+
+func FindAndLoad() (*Config, error) {
+	if name := Find(); name != "" {
+		return Load(name)
 	}
 	return nil, nil
 }

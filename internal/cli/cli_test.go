@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/urfave/cli/v3"
 	"github.com/xrzks/fw/internal/config"
 	"github.com/xrzks/fw/internal/ignore"
+	"github.com/xrzks/fw/internal/watcher"
 )
 
 func TestNewCommand(t *testing.T) {
@@ -331,5 +333,35 @@ func TestResolveBool(t *testing.T) {
 	cmd := newTestCmd(t, map[string][]string{"restart": {"false"}})
 	if resolveBool(cmd, "restart", true) {
 		t.Error("expected flag to override config value")
+	}
+}
+
+func TestLogSettings(t *testing.T) {
+	var out strings.Builder
+	logSettings(log.New(&out), "fw.toml", watcher.WatchOptions{
+		Commands:   []string{"go build", "go test ./..."},
+		Extensions: []string{".go"},
+		Restart:    true,
+	}, []string{"vendor", "*.tmp"}, true)
+
+	want := `INFO Config: fw.toml
+INFO Command: go build
+INFO Command: go test ./...
+INFO Extensions: .go
+INFO Ignore: vendor, *.tmp
+INFO Gitignore: off
+INFO Restart: on
+`
+	if out.String() != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+func TestLogSettingsDefaults(t *testing.T) {
+	var out strings.Builder
+	logSettings(log.New(&out), "", watcher.WatchOptions{}, nil, false)
+
+	if out.String() != "" {
+		t.Errorf("expected no output for defaults, got:\n%s", out.String())
 	}
 }
