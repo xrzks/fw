@@ -102,6 +102,12 @@ func Watch(ctx context.Context, opts WatchOptions) error {
 				logger.Debugf("Received event: %s (%v)", event.Name, event.Op)
 			}
 
+			// Metadata-only changes (permissions, timestamps, xattrs) don't alter
+			// contents and fire constantly on macOS, so don't rerun for them.
+			if event.Op == fsnotify.Chmod {
+				continue
+			}
+
 			eventRel, err := filepath.Rel(path, event.Name)
 			if err != nil {
 				logger.Warnf("Failed to compute relative path for %q: %v", event.Name, err)
