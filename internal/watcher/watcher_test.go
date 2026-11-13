@@ -1,6 +1,7 @@
 package watcher
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -478,4 +479,82 @@ func waitForLines(path string, n int, timeout time.Duration) error {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return os.ErrNotExist
+}
+
+func TestTailBufferKeepsTail(t *testing.T) {
+	var b tailBuffer
+	chunk := bytes.Repeat([]byte("x"), maxCapturedOutput)
+	b.Write([]byte("head"))
+	b.Write(chunk)
+	b.Write(chunk)
+	b.Write([]byte("tail"))
+
+	var out bytes.Buffer
+	b.WriteTo(&out)
+	if !b.truncated {
+		t.Error("expected buffer to be truncated")
+	}
+	if strings.Contains(out.String(), "head") {
+		t.Error("expected earliest output to be dropped")
+	}
+	if !strings.HasSuffix(out.String(), "tail") {
+		t.Error("expected latest output to be kept")
+	}
+}
+
+// captureOutput runs fn with os.Stdout and os.Stderr redirected and returns
+// what was written to them.
+func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
+	t.Helper()
+	dir := t.TempDir()
+	outFile, err := os.Create(filepath.Join(dir, "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	errFile, err := os.Create(filepath.Join(dir, "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origOut, origErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = outFile, errFile
+	defer func() { os.Stdout, os.Stderr = origOut, origErr }()
+
+	fn()
+
+	outFile.Close()
+	errFile.Close()
+	o, _ := os.ReadFile(outFile.Name())
+	e, _ := os.ReadFile(errFile.Name())
+	return string(o), string(e)
+}
+
+func TestRunCommandsHidesOutputByDefault(t *testing.T) {
+	stdout, stderr := captureOutput(t, func() {
+		if err := runCommands(context.Background(), []string{"echo hidden-out; echo hidden-err >&2"}, fsnotify.Event{}, false, false); err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+	if strings.Contains(stdout+stderr, "hidden-out\n") || strings.Contains(stdout+stderr, "hidden-err\n") {
+		t.Errorf("expected command output to be hidden, got stdout=%q stderr=%q", stdout, stderr)
+	}
+}
+
+func TestRunCommandsShowsOutputOnFailure(t *testing.T) {
+	_, stderr := captureOutput(t, func() {
+		if err := runCommands(context.Background(), []string{"echo out-line; echo err-line >&2; exit 1"}, fsnotify.Event{}, false, false); err == nil {
+			t.Error("expected error")
+		}
+	})
+	if !strings.Contains(stderr, "out-line\nerr-line\n") {
+		t.Errorf("expected failed command output on stderr, got %q", stderr)
+	}
+}
+
+func TestRunCommandsShowOutput(t *testing.T) {
+	stdout, stderr := captureOutput(t, func() {
+		runCommands(context.Background(), []string{"echo shown-out; echo shown-err >&2"}, fsnotify.Event{}, false, true)
+	})
+	if !strings.Contains(stdout, "shown-out\n") || !strings.Contains(stderr, "shown-err\n") {
+		t.Errorf("expected command output to be shown, got stdout=%q stderr=%q", stdout, stderr)
+	}
 }

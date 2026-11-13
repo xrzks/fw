@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,9 @@ type WatchOptions struct {
 	Ignorer    *ignore.Matcher
 	Logger     *log.Logger
 	FailFast   bool
+	// ShowOutput streams command output to the terminal. When false, output is
+	// captured and only printed if the command fails.
+	ShowOutput bool
 	// Restart runs the commands on startup and, on every change, stops the
 	// still-running commands before starting them again.
 	Restart bool
@@ -36,6 +40,7 @@ func Watch(ctx context.Context, opts WatchOptions) error {
 	ignorer := opts.Ignorer
 	logger := opts.Logger
 	failFast := opts.FailFast
+	showOutput := opts.ShowOutput
 
 	normalizedExts := normalizeExtensions(opts.Extensions)
 	logger.Debugf("Starting watcher with path: %s, debounce: %dms, restart: %v", path, debounceMs, opts.Restart)
@@ -69,7 +74,7 @@ func Watch(ctx context.Context, opts WatchOptions) error {
 	var running atomic.Bool
 	var onChange func(fsnotify.Event)
 	if opts.Restart {
-		r := &restarter{ctx: ctx, commands: commands, failFast: failFast, logger: logger}
+		r := &restarter{ctx: ctx, commands: commands, failFast: failFast, showOutput: showOutput, logger: logger}
 		defer r.stop()
 		r.start(fsnotify.Event{})
 		onChange = r.start
@@ -77,7 +82,7 @@ func Watch(ctx context.Context, opts WatchOptions) error {
 		onChange = func(event fsnotify.Event) {
 			running.Store(true)
 			defer running.Store(false)
-			if err := runCommands(ctx, commands, event, failFast); err != nil {
+			if err := runCommands(ctx, commands, event, failFast, showOutput); err != nil {
 				logger.Errorf("Command failed: %v", err)
 			}
 		}
@@ -159,10 +164,11 @@ func Watch(ctx context.Context, opts WatchOptions) error {
 // whenever a new one is started. It is not safe for concurrent use; start is
 // only called from the debouncer goroutine after the initial run.
 type restarter struct {
-	ctx      context.Context
-	commands []string
-	failFast bool
-	logger   *log.Logger
+	ctx        context.Context
+	commands   []string
+	failFast   bool
+	showOutput bool
+	logger     *log.Logger
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -175,7 +181,7 @@ func (r *restarter) start(event fsnotify.Event) {
 	r.cancel, r.done = cancel, done
 	go func() {
 		defer close(done)
-		if err := runCommands(ctx, r.commands, event, r.failFast); err != nil && ctx.Err() == nil {
+		if err := runCommands(ctx, r.commands, event, r.failFast, r.showOutput); err != nil && ctx.Err() == nil {
 			r.logger.Errorf("Command failed: %v", err)
 		}
 	}()
@@ -254,7 +260,7 @@ func matchExtension(name string, extSet map[string]bool) bool {
 	return extSet[ext]
 }
 
-func runCommands(ctx context.Context, commands []string, event fsnotify.Event, failFast bool) error {
+func runCommands(ctx context.Context, commands []string, event fsnotify.Event, failFast, showOutput bool) error {
 	header := "--- starting ---"
 	if event.Name != "" {
 		header = fmt.Sprintf("--- change detected: %s (%v) ---", event.Name, event.Op)
@@ -276,8 +282,15 @@ func runCommands(ctx context.Context, commands []string, event fsnotify.Event, f
 		fmt.Printf("[%d/%d] running: %s\n", i+1, len(commands), cmd)
 
 		command := exec.CommandContext(ctx, "sh", "-c", cmd)
-		command.Stdout = os.Stdout
-		command.Stderr = os.Stderr
+		var output tailBuffer
+		if showOutput {
+			command.Stdout = os.Stdout
+			command.Stderr = os.Stderr
+		} else {
+			// Same writer for both keeps stdout and stderr in order.
+			command.Stdout = &output
+			command.Stderr = &output
+		}
 		setProcessGroup(command)
 
 		if err := command.Run(); err != nil {
@@ -285,6 +298,7 @@ func runCommands(ctx context.Context, commands []string, event fsnotify.Event, f
 				fmt.Printf("[%d/%d] stopped\n", i+1, len(commands))
 				return ctx.Err()
 			}
+			output.WriteTo(os.Stderr)
 			fmt.Printf("[%d/%d] failed: %v\n", i+1, len(commands), err)
 			if failFast {
 				return fmt.Errorf("command %q: %w", cmd, err)
@@ -295,4 +309,38 @@ func runCommands(ctx context.Context, commands []string, event fsnotify.Event, f
 		}
 	}
 	return lastErr
+}
+
+// maxCapturedOutput is how much hidden output is kept per command, so a
+// long-running process in restart mode can't grow it without bound.
+const maxCapturedOutput = 1 << 20
+
+// tailBuffer keeps roughly the last maxCapturedOutput bytes written to it.
+type tailBuffer struct {
+	buf       []byte
+	truncated bool
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.buf = append(b.buf, p...)
+	// Trim only once twice the limit is reached so chatty processes don't
+	// copy the whole buffer on every write.
+	if len(b.buf) > 2*maxCapturedOutput {
+		b.buf = append(b.buf[:0], b.buf[len(b.buf)-maxCapturedOutput:]...)
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) WriteTo(w io.Writer) (int64, error) {
+	var total int64
+	if b.truncated {
+		n, err := io.WriteString(w, "... (earlier output truncated)\n")
+		total += int64(n)
+		if err != nil {
+			return total, err
+		}
+	}
+	n, err := w.Write(b.buf)
+	return total + int64(n), err
 }

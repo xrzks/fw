@@ -215,3 +215,17 @@ func TestLoadRestart(t *testing.T) {
 		t.Error("expected restart to be true")
 	}
 }
+
+func TestLoadShowOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fw.toml")
+	if err := os.WriteFile(path, []byte("show-output = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if !cfg.ShowOutput {
+		t.Error("expected show-output to be true")
+	}
+}

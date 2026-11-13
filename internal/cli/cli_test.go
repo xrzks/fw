@@ -25,8 +25,8 @@ func TestNewCommand(t *testing.T) {
 	if cmd.Action == nil {
 		t.Error("expected action to be set")
 	}
-	if len(cmd.Flags) != 8 {
-		t.Errorf("expected 8 flags, got %d", len(cmd.Flags))
+	if len(cmd.Flags) != 9 {
+		t.Errorf("expected 9 flags, got %d", len(cmd.Flags))
 	}
 }
 

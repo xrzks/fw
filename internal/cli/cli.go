@@ -60,6 +60,11 @@ func New() *cli.Command {
 				Aliases: []string{"r"},
 				Usage:   "run commands on start and restart them on change, for long-running processes like servers",
 			},
+			&cli.BoolFlag{
+				Name:    "show-output",
+				Aliases: []string{"o"},
+				Usage:   "show command output (by default it is only shown when a command fails)",
+			},
 		},
 		Arguments: []cli.Argument{
 			&cli.StringArg{
@@ -80,7 +85,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	logger := newLogger(cmd, cfg)
 
 	if cfg != nil {
-		logger.Debug("Config loaded", "path", cfg.Path, "commands", cfg.Commands, "extensions", cfg.Extensions, "ignore", cfg.Ignore, "no-gitignore", cfg.NoGitignore, "fail-fast", cfg.FailFast, "restart", cfg.Restart, "debug", cfg.Debug)
+		logger.Debug("Config loaded", "path", cfg.Path, "commands", cfg.Commands, "extensions", cfg.Extensions, "ignore", cfg.Ignore, "no-gitignore", cfg.NoGitignore, "fail-fast", cfg.FailFast, "restart", cfg.Restart, "show-output", cfg.ShowOutput, "debug", cfg.Debug)
 	} else {
 		logger.Debug("No config file found, using defaults")
 	}
@@ -94,8 +99,9 @@ func run(ctx context.Context, cmd *cli.Command) error {
 	}
 	failFast := resolveBool(cmd, "fail-fast", cfg != nil && cfg.FailFast)
 	restart := resolveBool(cmd, "restart", cfg != nil && cfg.Restart)
+	showOutput := resolveBool(cmd, "show-output", cfg != nil && cfg.ShowOutput)
 
-	logger.Debug("Resolved config", "path", path, "commands", commands, "extensions", extensions, "fail-fast", failFast, "restart", restart)
+	logger.Debug("Resolved config", "path", path, "commands", commands, "extensions", extensions, "fail-fast", failFast, "restart", restart, "show-output", showOutput)
 
 	return watcher.Watch(ctx, watcher.WatchOptions{
 		Path:       path,
@@ -105,6 +111,7 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		Logger:     logger,
 		FailFast:   failFast,
 		Restart:    restart,
+		ShowOutput: showOutput,
 	})
 }
 

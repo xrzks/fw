@@ -31,6 +31,9 @@ fw -i vendor -c "go build ./..."
 # stop on first command failure
 fw -f -c "go build ./..." -c "go test ./..."
 
+# show command output even when commands succeed
+fw -o -c "go test -v ./..."
+
 # run a long-lived process and restart it on every change
 fw -r -e .go -c "go run ./cmd/server"
 ```
@@ -46,7 +49,15 @@ fw -r -e .go -c "go run ./cmd/server"
 | `--no-gitignore`     |       | Disable automatic `.gitignore` loading            |
 | `--fail-fast`        | `-f`  | Stop subsequent commands on first failure         |
 | `--restart`          | `-r`  | Run on start, restart running commands on change  |
+| `--show-output`      | `-o`  | Show command output, not only on failure          |
 | `--debug`            | `-D`  | Enable debug logging                              |
+
+## Command output
+
+Command output is hidden by default. When a command fails, its captured
+stdout and stderr are printed to stderr. Pass `--show-output` to stream output
+as commands run. Only the last ~1 MiB of hidden output is kept per command, so
+long-running processes in restart mode don't use more and more memory.
 
 ## Restart mode
 
@@ -84,6 +95,7 @@ extensions = [".go"]
 ignore = ["vendor"]
 fail-fast = false
 restart = false
+show-output = false
 no-gitignore = false
 debug = false
 ```

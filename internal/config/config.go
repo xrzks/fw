@@ -16,6 +16,7 @@ type Config struct {
 	NoGitignore bool     `toml:"no-gitignore" json:"noGitignore"`
 	FailFast    bool     `toml:"fail-fast" json:"failFast"`
 	Restart     bool     `toml:"restart" json:"restart"`
+	ShowOutput  bool     `toml:"show-output" json:"showOutput"`
 }
 
 func Load(path string) (*Config, error) {

@@ -21,7 +21,7 @@ func TestRunCommandsKillsProcessGroupOnCancel(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- runCommands(ctx, []string{"sleep 30 & echo $! > " + pidFile + "; wait"}, fsnotify.Event{}, false)
+		done <- runCommands(ctx, []string{"sleep 30 & echo $! > " + pidFile + "; wait"}, fsnotify.Event{}, false, false)
 	}()
 
 	if err := waitForFile(pidFile, 2*time.Second); err != nil {
