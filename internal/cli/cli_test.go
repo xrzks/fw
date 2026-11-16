@@ -16,13 +16,13 @@ import (
 )
 
 func TestNewCommand(t *testing.T) {
-	cmd := New()
+	cmd := New("test")
 
 	if cmd.Name != "fw" {
 		t.Errorf("expected command name 'fw', got %q", cmd.Name)
 	}
-	if cmd.Version != "1.0.0" {
-		t.Errorf("expected version '1.0.0', got %q", cmd.Version)
+	if cmd.Version != "test" {
+		t.Errorf("expected version 'test', got %q", cmd.Version)
 	}
 	if cmd.Action == nil {
 		t.Error("expected action to be set")
@@ -33,7 +33,7 @@ func TestNewCommand(t *testing.T) {
 }
 
 func TestRunFlags(t *testing.T) {
-	cmd := New()
+	cmd := New("test")
 
 	found := map[string]bool{}
 	for _, f := range cmd.Flags {
@@ -50,7 +50,7 @@ func TestRunFlags(t *testing.T) {
 }
 
 func TestRunHelp(t *testing.T) {
-	cmd := New()
+	cmd := New("test")
 
 	ctx := context.Background()
 	args := []string{"fw", "--help"}
@@ -62,7 +62,7 @@ func TestRunHelp(t *testing.T) {
 }
 
 func TestRunWatchesThenCancel(t *testing.T) {
-	cmd := New()
+	cmd := New("test")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -76,7 +76,7 @@ func TestRunWatchesThenCancel(t *testing.T) {
 }
 
 func TestHasStringArg(t *testing.T) {
-	cmd := New()
+	cmd := New("test")
 
 	hasPathArg := false
 	for _, arg := range cmd.Arguments {
@@ -91,7 +91,7 @@ func TestHasStringArg(t *testing.T) {
 
 func newTestCmd(t *testing.T, flags map[string][]string) *cli.Command {
 	t.Helper()
-	cmd := New()
+	cmd := New("test")
 	for name, values := range flags {
 		for _, v := range values {
 			if err := cmd.Set(name, v); err != nil {
