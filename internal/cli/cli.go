@@ -1,7 +1,10 @@
+// Package cli defines the fw command-line interface and resolves its flags
+// and config file into watcher options.
 package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,38 +17,33 @@ import (
 	"github.com/xrzks/fw/internal/watcher"
 )
 
-func New() *cli.Command {
+// New builds the fw command. version is reported by --version.
+func New(version string) *cli.Command {
 	return &cli.Command{
-		Name:        "fw",
-		Usage:       "watch files and run commands on change",
-		Version:     "1.0.0",
-		Description: "fw watches a file or directory for changes and runs the specified commands when a change is detected.",
-		ArgsUsage:   "[path]",
+		Name:      "fw",
+		Usage:     "watch files and run commands on change",
+		Version:   version,
+		ArgsUsage: "[path]",
 		Flags: []cli.Flag{
-			&cli.StringFlag{
-				Name:    "config",
-				Aliases: []string{"C"},
-				Usage:   "path to config file (fw.toml or .fw.toml are auto-detected)",
-			},
 			&cli.StringSliceFlag{
 				Name:    "command",
 				Aliases: []string{"c"},
-				Usage:   "command to run on file changes (can be specified multiple times)",
-			},
-			&cli.BoolFlag{
-				Name:    "debug",
-				Aliases: []string{"D"},
-				Usage:   "enable debug logging",
+				Usage:   "command to run on change (repeatable)",
 			},
 			&cli.StringSliceFlag{
 				Name:    "extension",
 				Aliases: []string{"e"},
-				Usage:   "file extension to watch (can be specified multiple times)",
+				Usage:   "only watch files with this extension (repeatable)",
 			},
 			&cli.StringSliceFlag{
 				Name:    "ignore",
 				Aliases: []string{"i"},
-				Usage:   "glob pattern to ignore (can be specified multiple times)",
+				Usage:   "glob pattern to ignore (repeatable)",
+			},
+			&cli.StringFlag{
+				Name:    "config",
+				Aliases: []string{"C"},
+				Usage:   "path to config file (default: fw.toml or .fw.toml)",
 			},
 			&cli.BoolFlag{
 				Name:  "no-gitignore",
@@ -54,17 +52,22 @@ func New() *cli.Command {
 			&cli.BoolFlag{
 				Name:    "fail-fast",
 				Aliases: []string{"f"},
-				Usage:   "stop running subsequent commands on first failure",
+				Usage:   "stop subsequent commands on first failure",
 			},
 			&cli.BoolFlag{
 				Name:    "restart",
 				Aliases: []string{"r"},
-				Usage:   "run commands on start and restart them on change, for long-running processes like servers",
+				Usage:   "run on start, restart running commands on change",
 			},
 			&cli.BoolFlag{
 				Name:    "show-output",
 				Aliases: []string{"o"},
-				Usage:   "show command output (by default it is only shown when a command fails)",
+				Usage:   "show command output, not only on failure",
+			},
+			&cli.BoolFlag{
+				Name:    "debug",
+				Aliases: []string{"D"},
+				Usage:   "enable debug logging",
 			},
 		},
 		Arguments: []cli.Argument{
@@ -72,6 +75,11 @@ func New() *cli.Command {
 				Name:      "path",
 				UsageText: "The path to watch",
 			},
+		},
+		// Return usage errors instead of printing them with the full help; main
+		// prints the returned error, so this keeps it to a single line.
+		OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
+			return fmt.Errorf("%w (see fw --help)", err)
 		},
 		Action: run,
 	}

@@ -1,18 +1,44 @@
-# fw - file watcher
+# fw
 
-CLI tool that watches directories or files for changes and executes commands.
-Built with Go, powered by [fsnotify](https://github.com/fsnotify/fsnotify) and
-[urfave/cli](https://github.com/urfave/cli).
+`fw` watches a file or directory and runs commands when something changes, using
+[fsnotify](https://github.com/fsnotify/fsnotify).
 
-## Installation
+## Install
 
-```bash
+```sh
 go install github.com/xrzks/fw@latest
 ```
 
+Requires Go 1.27 or newer.
+
 ## Usage
 
-```bash
+```text
+fw [options] [path]
+```
+
+`path` defaults to `path` from the config file, then the current directory. On
+every change, each `--command` runs in order.
+
+## Options
+
+| Flag                 | Alias | Description                                        |
+| -------------------- | ----- | -------------------------------------------------- |
+| `--command <cmd>`    | `-c`  | command to run on change (repeatable)              |
+| `--extension <ext>`  | `-e`  | only watch files with this extension (repeatable)  |
+| `--ignore <pattern>` | `-i`  | glob pattern to ignore (repeatable)                |
+| `--config <path>`    | `-C`  | path to config file (default: fw.toml or .fw.toml) |
+| `--no-gitignore`     |       | disable automatic .gitignore loading               |
+| `--fail-fast`        | `-f`  | stop subsequent commands on first failure          |
+| `--restart`          | `-r`  | run on start, restart running commands on change   |
+| `--show-output`      | `-o`  | show command output, not only on failure           |
+| `--debug`            | `-D`  | enable debug logging                               |
+| `--help`             | `-h`  | show help                                          |
+| `--version`          | `-v`  | print the version                                  |
+
+## Examples
+
+```sh
 # watch current directory and run a command on every change
 fw -c "go test ./..."
 
@@ -37,20 +63,6 @@ fw -o -c "go test -v ./..."
 # run a long-lived process and restart it on every change
 fw -r -e .go -c "go run ./cmd/server"
 ```
-
-## Options
-
-| Flag                 | Alias | Description                                       |
-| -------------------- | ----- | ------------------------------------------------- |
-| `--command <cmd>`    | `-c`  | Command to run on change (repeatable)             |
-| `--extension <ext>`  | `-e`  | Only watch files with this extension (repeatable) |
-| `--ignore <pattern>` | `-i`  | Glob pattern to ignore (repeatable)               |
-| `--config <path>`    | `-C`  | Path to config file                               |
-| `--no-gitignore`     |       | Disable automatic `.gitignore` loading            |
-| `--fail-fast`        | `-f`  | Stop subsequent commands on first failure         |
-| `--restart`          | `-r`  | Run on start, restart running commands on change  |
-| `--show-output`      | `-o`  | Show command output, not only on failure          |
-| `--debug`            | `-D`  | Enable debug logging                              |
 
 ## Command output
 
@@ -100,6 +112,23 @@ no-gitignore = false
 debug = false
 ```
 
+## Development
+
+```sh
+go test ./...
+go vet ./...
+go build .
+```
+
+`fw --version` reports the version Go records at install time. To stamp a
+version into a local build, use `go build -ldflags "-X main.version=v1.0.0" .`.
+
+The root `main.go` is a thin entry point that cancels on `SIGINT`/`SIGTERM`.
+`internal/cli` defines the command and merges flags with the config file,
+`internal/config` loads `fw.toml`, `internal/ignore` implements `.gitignore`
+matching, and `internal/watcher` owns the fsnotify loop, debouncing, and process
+management.
+
 ## License
 
-[MIT](LICENSE)
+MIT. See [LICENSE](LICENSE).

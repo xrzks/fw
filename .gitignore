@@ -1,1 +1,5 @@
-fw
+/fw
+*.test
+*.out
+go.work
+go.work.sum
