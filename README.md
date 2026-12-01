@@ -68,8 +68,10 @@ fw -r -e .go -c "go run ./cmd/server"
 
 Command output is hidden by default. When a command fails, its captured stdout
 and stderr are printed to stderr. Pass `--show-output` to stream output as
-commands run. Only the last ~1 MiB of hidden output is kept per command, so
-long-running processes in restart mode don't use more and more memory.
+commands run, stdout to stdout and stderr to stderr. fw's own status and
+progress lines (`[1/2] running: …`) always go to stderr. Only the last ~1 MiB of
+hidden output is kept per command, so long-running processes in restart mode
+don't use more and more memory.
 
 ## Restart mode
 
@@ -115,9 +117,8 @@ debug = false
 ## Development
 
 ```sh
-go test ./...
-go vet ./...
-go build .
+just check    # golangci-lint (with gofmt and go vet), go test -race
+just build    # bin/fw, stamped with git describe
 ```
 
 `fw --version` reports the version Go records at install time. To stamp a

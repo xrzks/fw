@@ -3,25 +3,24 @@ package watcher
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/log"
 	"github.com/fsnotify/fsnotify"
 	"github.com/xrzks/fw/internal/ignore"
+	"github.com/xrzks/fw/internal/logger"
 )
 
-func newTestLogger() *log.Logger {
-	logger := log.New(os.Stderr)
-	logger.SetLevel(log.InfoLevel)
-	return logger
+func newTestLogger() *logger.Logger {
+	return logger.New(io.Discard, logger.InfoLevel)
 }
 
 func newTestIgnorer() *ignore.Matcher {
-	return ignore.New(nil)
+	return new(ignore.Matcher)
 }
 
 func TestWatchDetectsFileChange(t *testing.T) {
@@ -126,34 +125,6 @@ func TestWatchContextCancellation(t *testing.T) {
 	}
 }
 
-func TestGetPathTypeFile(t *testing.T) {
-	file, err := os.CreateTemp("", "testfile")
-	if err != nil {
-		t.Fatalf("failed to create temp file: %v", err)
-	}
-	defer os.Remove(file.Name())
-
-	pt, err := getPathType(file.Name())
-	if err != nil {
-		t.Fatalf("getPathType failed: %v", err)
-	}
-	if pt != "file" {
-		t.Errorf("expected file, got %q", pt)
-	}
-}
-
-func TestGetPathTypeDir(t *testing.T) {
-	dir := t.TempDir()
-
-	pt, err := getPathType(dir)
-	if err != nil {
-		t.Fatalf("getPathType failed: %v", err)
-	}
-	if pt != "directory" {
-		t.Errorf("expected directory, got %q", pt)
-	}
-}
-
 func TestWatchRecursiveDetectsNestedFileChange(t *testing.T) {
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "a", "b")
@@ -248,11 +219,11 @@ func TestAddWatchDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create watcher: %v", err)
 	}
-	defer watcher.Close()
+	defer func() { _ = watcher.Close() }()
 
 	logger := newTestLogger()
 
-	count, err := addWatchDir(watcher, dir, ignore.New(nil), logger)
+	count, err := addWatchDir(watcher, dir, new(ignore.Matcher), logger)
 	if err != nil {
 		t.Fatalf("addWatchDir failed: %v", err)
 	}
@@ -262,10 +233,32 @@ func TestAddWatchDir(t *testing.T) {
 	}
 }
 
-func TestGetPathTypeInvalid(t *testing.T) {
-	_, err := getPathType("/nonexistent/path")
-	if err == nil {
-		t.Error("expected error for invalid path")
+func TestGetPathType(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		path    string
+		want    string
+		wantErr bool
+	}{
+		{name: "file", path: file, want: "file"},
+		{name: "directory", path: dir, want: "directory"},
+		{name: "missing", path: filepath.Join(dir, "missing"), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := getPathType(tt.path)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("getPathType() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("getPathType() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -358,7 +351,8 @@ func TestWatchIgnoredFileSkipped(t *testing.T) {
 
 	marker := filepath.Join(dir, "ran")
 	commands := []string{"touch " + marker}
-	ignorer := ignore.New([]string{"node_modules"})
+	ignorer := new(ignore.Matcher)
+	ignorer.Add([]string{"node_modules"})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -390,7 +384,8 @@ func TestWatchIgnoredNewDirectorySkipped(t *testing.T) {
 
 	marker := filepath.Join(dir, "ran")
 	commands := []string{"touch " + marker}
-	ignorer := ignore.New([]string{"node_modules"})
+	ignorer := new(ignore.Matcher)
+	ignorer.Add([]string{"node_modules"})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -484,13 +479,13 @@ func waitForLines(path string, n int, timeout time.Duration) error {
 func TestTailBufferKeepsTail(t *testing.T) {
 	var b tailBuffer
 	chunk := bytes.Repeat([]byte("x"), maxCapturedOutput)
-	b.Write([]byte("head"))
-	b.Write(chunk)
-	b.Write(chunk)
-	b.Write([]byte("tail"))
+	_, _ = b.Write([]byte("head"))
+	_, _ = b.Write(chunk)
+	_, _ = b.Write(chunk)
+	_, _ = b.Write([]byte("tail"))
 
 	var out bytes.Buffer
-	b.WriteTo(&out)
+	_, _ = b.WriteTo(&out)
 	if !b.truncated {
 		t.Error("expected buffer to be truncated")
 	}
@@ -502,59 +497,54 @@ func TestTailBufferKeepsTail(t *testing.T) {
 	}
 }
 
-// captureOutput runs fn with os.Stdout and os.Stderr redirected and returns
-// what was written to them.
-func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
-	t.Helper()
-	dir := t.TempDir()
-	outFile, err := os.Create(filepath.Join(dir, "stdout"))
-	if err != nil {
-		t.Fatal(err)
+func TestRunCommandsOutput(t *testing.T) {
+	tests := []struct {
+		name       string
+		command    string
+		showOutput bool
+		wantErr    bool
+		wantStdout string
+		wantStderr string
+		hidden     []string
+	}{
+		{
+			name:    "hidden by default",
+			command: "echo hidden-out; echo hidden-err >&2",
+			hidden:  []string{"hidden-out\n", "hidden-err\n"},
+		},
+		{
+			name:       "shown on failure",
+			command:    "echo out-line; echo err-line >&2; exit 1",
+			wantErr:    true,
+			wantStderr: "out-line\nerr-line\n",
+		},
+		{
+			name:       "shown with show-output",
+			command:    "echo shown-out; echo shown-err >&2",
+			showOutput: true,
+			wantStdout: "shown-out\n",
+			wantStderr: "shown-err\n",
+		},
 	}
-	errFile, err := os.Create(filepath.Join(dir, "stderr"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	origOut, origErr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = outFile, errFile
-	defer func() { os.Stdout, os.Stderr = origOut, origErr }()
-
-	fn()
-
-	outFile.Close()
-	errFile.Close()
-	o, _ := os.ReadFile(outFile.Name())
-	e, _ := os.ReadFile(errFile.Name())
-	return string(o), string(e)
-}
-
-func TestRunCommandsHidesOutputByDefault(t *testing.T) {
-	stdout, stderr := captureOutput(t, func() {
-		if err := runCommands(context.Background(), []string{"echo hidden-out; echo hidden-err >&2"}, fsnotify.Event{}, false, false); err != nil {
-			t.Errorf("unexpected error: %v", err)
-		}
-	})
-	if strings.Contains(stdout+stderr, "hidden-out\n") || strings.Contains(stdout+stderr, "hidden-err\n") {
-		t.Errorf("expected command output to be hidden, got stdout=%q stderr=%q", stdout, stderr)
-	}
-}
-
-func TestRunCommandsShowsOutputOnFailure(t *testing.T) {
-	_, stderr := captureOutput(t, func() {
-		if err := runCommands(context.Background(), []string{"echo out-line; echo err-line >&2; exit 1"}, fsnotify.Event{}, false, false); err == nil {
-			t.Error("expected error")
-		}
-	})
-	if !strings.Contains(stderr, "out-line\nerr-line\n") {
-		t.Errorf("expected failed command output on stderr, got %q", stderr)
-	}
-}
-
-func TestRunCommandsShowOutput(t *testing.T) {
-	stdout, stderr := captureOutput(t, func() {
-		runCommands(context.Background(), []string{"echo shown-out; echo shown-err >&2"}, fsnotify.Event{}, false, true)
-	})
-	if !strings.Contains(stdout, "shown-out\n") || !strings.Contains(stderr, "shown-err\n") {
-		t.Errorf("expected command output to be shown, got stdout=%q stderr=%q", stdout, stderr)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			opts := WatchOptions{Commands: []string{tt.command}, ShowOutput: tt.showOutput, Stdout: &stdout, Stderr: &stderr}
+			err := runCommands(context.Background(), opts, fsnotify.Event{})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !strings.Contains(stdout.String(), tt.wantStdout) || !strings.Contains(stderr.String(), tt.wantStderr) {
+				t.Errorf("got stdout=%q stderr=%q, want %q and %q", stdout.String(), stderr.String(), tt.wantStdout, tt.wantStderr)
+			}
+			for _, h := range tt.hidden {
+				if strings.Contains(stdout.String()+stderr.String(), h) {
+					t.Errorf("expected %q to be hidden, got stdout=%q stderr=%q", h, stdout.String(), stderr.String())
+				}
+			}
+			if strings.Contains(stdout.String(), "[1/1]") {
+				t.Errorf("progress belongs on stderr, got stdout=%q", stdout.String())
+			}
+		})
 	}
 }

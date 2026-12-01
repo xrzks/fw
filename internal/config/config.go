@@ -44,10 +44,3 @@ func Find() string {
 	}
 	return ""
 }
-
-func FindAndLoad() (*Config, error) {
-	if name := Find(); name != "" {
-		return Load(name)
-	}
-	return nil, nil
-}

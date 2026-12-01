@@ -94,13 +94,9 @@ func TestFindFwToml(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origDir, _ := os.Getwd()
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chdir(origDir)
+	t.Chdir(dir)
 
-	cfg, err := FindAndLoad()
+	cfg, err := findAndLoad()
 	if err != nil {
 		t.Fatalf("Find() error: %v", err)
 	}
@@ -120,13 +116,9 @@ func TestFindHiddenFwToml(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origDir, _ := os.Getwd()
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chdir(origDir)
+	t.Chdir(dir)
 
-	cfg, err := FindAndLoad()
+	cfg, err := findAndLoad()
 	if err != nil {
 		t.Fatalf("Find() error: %v", err)
 	}
@@ -141,13 +133,9 @@ func TestFindHiddenFwToml(t *testing.T) {
 func TestFindNoConfig(t *testing.T) {
 	dir := t.TempDir()
 
-	origDir, _ := os.Getwd()
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chdir(origDir)
+	t.Chdir(dir)
 
-	cfg, err := FindAndLoad()
+	cfg, err := findAndLoad()
 	if err != nil {
 		t.Fatalf("Find() error: %v", err)
 	}
@@ -187,13 +175,9 @@ func TestFindFwTomlPreferredOverHidden(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origDir, _ := os.Getwd()
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chdir(origDir)
+	t.Chdir(dir)
 
-	cfg, err := FindAndLoad()
+	cfg, err := findAndLoad()
 	if err != nil {
 		t.Fatalf("Find() error: %v", err)
 	}
@@ -228,4 +212,13 @@ func TestLoadShowOutput(t *testing.T) {
 	if !cfg.ShowOutput {
 		t.Error("expected show-output to be true")
 	}
+}
+
+// findAndLoad loads the config file Find picks, as the CLI does, or returns nil
+// when there is none.
+func findAndLoad() (*Config, error) {
+	if name := Find(); name != "" {
+		return Load(name)
+	}
+	return nil, nil
 }

@@ -4,6 +4,7 @@ package watcher
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,7 +22,7 @@ func TestRunCommandsKillsProcessGroupOnCancel(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- runCommands(ctx, []string{"sleep 30 & echo $! > " + pidFile + "; wait"}, fsnotify.Event{}, false, false)
+		done <- runCommands(ctx, WatchOptions{Commands: []string{"sleep 30 & echo $! > " + pidFile + "; wait"}, Stdout: io.Discard, Stderr: io.Discard}, fsnotify.Event{})
 	}()
 
 	if err := waitForFile(pidFile, 2*time.Second); err != nil {
@@ -39,7 +40,7 @@ func TestRunCommandsKillsProcessGroupOnCancel(t *testing.T) {
 
 	cancel()
 	select {
-	case <-done:
+	case <-done: //nolint:errcheck // the cancelled run's error is irrelevant here
 	case <-time.After(3 * time.Second):
 		t.Fatal("runCommands did not return after cancel")
 	}

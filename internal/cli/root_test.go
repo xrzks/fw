@@ -1,91 +1,108 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/log"
 	"github.com/urfave/cli/v3"
+
 	"github.com/xrzks/fw/internal/config"
 	"github.com/xrzks/fw/internal/ignore"
+	"github.com/xrzks/fw/internal/logger"
 	"github.com/xrzks/fw/internal/watcher"
 )
 
-func TestNewCommand(t *testing.T) {
+// run executes the command with captured output, as main would.
+func run(ctx context.Context, t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	var out, diagnostics bytes.Buffer
 	cmd := New("test")
+	cmd.Writer, cmd.ErrWriter = &out, &diagnostics
+	err = cmd.Run(ctx, append([]string{"fw"}, args...))
+	return out.String(), diagnostics.String(), err
+}
 
-	if cmd.Name != "fw" {
-		t.Errorf("expected command name 'fw', got %q", cmd.Name)
-	}
-	if cmd.Version != "test" {
-		t.Errorf("expected version 'test', got %q", cmd.Version)
-	}
-	if cmd.Action == nil {
-		t.Error("expected action to be set")
-	}
-	if len(cmd.Flags) != 9 {
-		t.Errorf("expected 9 flags, got %d", len(cmd.Flags))
+func TestHelp(t *testing.T) {
+	for _, flag := range []string{"--help", "-h"} {
+		t.Run(flag, func(t *testing.T) {
+			out, diagnostics, err := run(context.Background(), t, flag)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"fw", "watch files and run commands on change", "--command", "--restart", "--help", "--version"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("help missing %q: %s", want, out)
+				}
+			}
+			if diagnostics != "" {
+				t.Fatalf("unexpected diagnostics: %s", diagnostics)
+			}
+		})
 	}
 }
 
-func TestRunFlags(t *testing.T) {
-	cmd := New("test")
+func TestVersion(t *testing.T) {
+	out, diagnostics, err := run(context.Background(), t, "--version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "test") {
+		t.Fatalf("version output %q does not contain the version", out)
+	}
+	if diagnostics != "" {
+		t.Fatalf("unexpected diagnostics: %s", diagnostics)
+	}
+}
 
+func TestInvalidArguments(t *testing.T) {
+	for _, args := range [][]string{{"--unknown"}, {".", "stray"}, {"--config"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			out, diagnostics, err := run(context.Background(), t, args...)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if !strings.Contains(err.Error(), "see fw --help") {
+				t.Fatalf("error does not point at --help: %v", err)
+			}
+			if out != "" || diagnostics != "" {
+				t.Fatalf("returned error should be reported only by main: stdout=%q stderr=%q", out, diagnostics)
+			}
+		})
+	}
+}
+
+func TestFlagAliases(t *testing.T) {
 	found := map[string]bool{}
-	for _, f := range cmd.Flags {
+	for _, f := range New("test").Flags {
 		for _, name := range f.Names() {
 			found[name] = true
 		}
 	}
-
-	for _, name := range []string{"command", "c", "config", "C", "debug", "D", "extension", "e", "ignore", "i", "restart", "r"} {
+	for _, name := range []string{"command", "c", "config", "C", "debug", "D", "extension", "e", "fail-fast", "f", "ignore", "i", "restart", "r", "show-output", "o"} {
 		if !found[name] {
 			t.Errorf("expected flag %q to be defined", name)
 		}
 	}
 }
 
-func TestRunHelp(t *testing.T) {
-	cmd := New("test")
-
-	ctx := context.Background()
-	args := []string{"fw", "--help"}
-
-	err := cmd.Run(ctx, args)
-	if err != nil {
-		t.Errorf("help should not error: %v", err)
-	}
-}
-
 func TestRunWatchesThenCancel(t *testing.T) {
-	cmd := New("test")
-
+	t.Chdir(t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 
-	args := []string{"fw", "."}
-
-	err := cmd.Run(ctx, args)
+	_, diagnostics, err := run(ctx, t, ".")
 	if err != nil {
 		t.Errorf("expected clean shutdown on context cancel, got: %v", err)
 	}
-}
-
-func TestHasStringArg(t *testing.T) {
-	cmd := New("test")
-
-	hasPathArg := false
-	for _, arg := range cmd.Arguments {
-		if a, ok := arg.(*cli.StringArg); ok && a.Name == "path" {
-			hasPathArg = true
-		}
-	}
-	if !hasPathArg {
-		t.Error("expected 'path' string argument to be defined")
+	if !strings.Contains(diagnostics, "Watching directory") {
+		t.Errorf("expected status on stderr, got %q", diagnostics)
 	}
 }
 
@@ -102,162 +119,80 @@ func newTestCmd(t *testing.T, flags map[string][]string) *cli.Command {
 	return cmd
 }
 
-func TestResolveCommandsMerge(t *testing.T) {
-	cmd := newTestCmd(t, map[string][]string{
-		"command": {"go test"},
-	})
-	cfg := &config.Config{Commands: []string{"go build", "go vet"}}
-
-	result := resolveCommands(cmd, cfg)
-
-	if len(result) != 3 {
-		t.Fatalf("expected 3 commands, got %d: %v", len(result), result)
+// Config values come first and flags are appended after them.
+func TestResolveLists(t *testing.T) {
+	resolvers := map[string]func(*cli.Command, *config.Config) []string{
+		"command":   resolveCommands,
+		"extension": resolveExtensions,
+		"ignore":    resolveIgnorePatterns,
 	}
-	if result[0] != "go build" || result[1] != "go vet" || result[2] != "go test" {
-		t.Errorf("expected [go build go vet go test], got %v", result)
+	tests := []struct {
+		name  string
+		flags []string
+		cfg   []string
+		want  []string
+	}{
+		{name: "merge", flags: []string{"c"}, cfg: []string{"a", "b"}, want: []string{"a", "b", "c"}},
+		{name: "config only", cfg: []string{"a"}, want: []string{"a"}},
+		{name: "flags only", flags: []string{"c"}, want: []string{"c"}},
+		{name: "none"},
 	}
-}
-
-func TestResolveCommandsConfigOnly(t *testing.T) {
-	cmd := newTestCmd(t, nil)
-	cfg := &config.Config{Commands: []string{"go build"}}
-
-	result := resolveCommands(cmd, cfg)
-
-	if len(result) != 1 || result[0] != "go build" {
-		t.Errorf("expected [go build], got %v", result)
-	}
-}
-
-func TestResolveCommandsCLIOnly(t *testing.T) {
-	cmd := newTestCmd(t, map[string][]string{
-		"command": {"go test"},
-	})
-
-	result := resolveCommands(cmd, nil)
-
-	if len(result) != 1 || result[0] != "go test" {
-		t.Errorf("expected [go test], got %v", result)
+	for flag, resolve := range resolvers {
+		for _, tt := range tests {
+			t.Run(flag+" "+tt.name, func(t *testing.T) {
+				cmd := newTestCmd(t, map[string][]string{flag: tt.flags})
+				var cfg *config.Config
+				if tt.cfg != nil {
+					cfg = &config.Config{Commands: tt.cfg, Extensions: tt.cfg, Ignore: tt.cfg}
+				}
+				if got := resolve(cmd, cfg); !slices.Equal(got, tt.want) {
+					t.Errorf("got %v, want %v", got, tt.want)
+				}
+			})
+		}
 	}
 }
 
-func TestResolveCommandsNone(t *testing.T) {
-	cmd := newTestCmd(t, nil)
-
-	result := resolveCommands(cmd, nil)
-
-	if len(result) != 0 {
-		t.Errorf("expected empty, got %v", result)
+func TestResolveIgnore(t *testing.T) {
+	tests := []struct {
+		name    string
+		flags   []string
+		cfg     *config.Config
+		match   []string
+		noMatch []string
+	}{
+		{
+			name:    "merge",
+			flags:   []string{"*.log"},
+			cfg:     &config.Config{Ignore: []string{"node_modules", ".git"}},
+			match:   []string{"node_modules", "app.log"},
+			noMatch: []string{"main.go"},
+		},
+		{name: "config only", cfg: &config.Config{Ignore: []string{"node_modules"}}, match: []string{"node_modules"}},
+		{name: "flags only", flags: []string{"*.log"}, match: []string{"app.log"}, noMatch: []string{"node_modules"}},
+		{name: "none", noMatch: []string{"anything"}},
 	}
-}
-
-func TestResolveExtensionsMerge(t *testing.T) {
-	cmd := newTestCmd(t, map[string][]string{
-		"extension": {".go"},
-	})
-	cfg := &config.Config{Extensions: []string{".ts", ".js"}}
-
-	result := resolveExtensions(cmd, cfg)
-
-	if len(result) != 3 {
-		t.Fatalf("expected 3 extensions, got %d: %v", len(result), result)
-	}
-	if result[0] != ".ts" || result[1] != ".js" || result[2] != ".go" {
-		t.Errorf("expected [.ts .js .go], got %v", result)
-	}
-}
-
-func TestResolveExtensionsConfigOnly(t *testing.T) {
-	cmd := newTestCmd(t, nil)
-	cfg := &config.Config{Extensions: []string{".ts"}}
-
-	result := resolveExtensions(cmd, cfg)
-
-	if len(result) != 1 || result[0] != ".ts" {
-		t.Errorf("expected [.ts], got %v", result)
-	}
-}
-
-func TestResolveExtensionsCLIOnly(t *testing.T) {
-	cmd := newTestCmd(t, map[string][]string{
-		"extension": {".go"},
-	})
-
-	result := resolveExtensions(cmd, nil)
-
-	if len(result) != 1 || result[0] != ".go" {
-		t.Errorf("expected [.go], got %v", result)
-	}
-}
-
-func TestResolveExtensionsNone(t *testing.T) {
-	cmd := newTestCmd(t, nil)
-
-	result := resolveExtensions(cmd, nil)
-
-	if len(result) != 0 {
-		t.Errorf("expected empty, got %v", result)
-	}
-}
-
-func TestResolveIgnoreMerge(t *testing.T) {
-	cmd := newTestCmd(t, map[string][]string{
-		"ignore": {"*.log"},
-	})
-	cfg := &config.Config{Ignore: []string{"node_modules", ".git"}}
-
-	matcher := mustResolveIgnore(t, cmd, cfg, t.TempDir())
-
-	if !matcher.Match("node_modules", true) {
-		t.Error("expected config ignore 'node_modules' to match")
-	}
-	if !matcher.Match("app.log", false) {
-		t.Error("expected CLI ignore '*.log' to match")
-	}
-	if matcher.Match("main.go", false) {
-		t.Error("expected 'main.go' to not match")
-	}
-}
-
-func TestResolveIgnoreConfigOnly(t *testing.T) {
-	cmd := newTestCmd(t, nil)
-	cfg := &config.Config{Ignore: []string{"node_modules"}}
-
-	matcher := mustResolveIgnore(t, cmd, cfg, t.TempDir())
-
-	if !matcher.Match("node_modules", true) {
-		t.Error("expected config ignore to match")
-	}
-}
-
-func TestResolveIgnoreCLIOnly(t *testing.T) {
-	cmd := newTestCmd(t, map[string][]string{
-		"ignore": {"*.log"},
-	})
-
-	matcher := mustResolveIgnore(t, cmd, nil, t.TempDir())
-
-	if !matcher.Match("app.log", false) {
-		t.Error("expected CLI ignore to match")
-	}
-	if matcher.Match("node_modules", true) {
-		t.Error("expected 'node_modules' to not match")
-	}
-}
-
-func TestResolveIgnoreNone(t *testing.T) {
-	cmd := newTestCmd(t, nil)
-
-	matcher := mustResolveIgnore(t, cmd, nil, t.TempDir())
-
-	if matcher.Match("anything", false) {
-		t.Error("expected nothing to match with no patterns")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := newTestCmd(t, map[string][]string{"ignore": tt.flags})
+			matcher := mustResolveIgnore(t, cmd, tt.cfg, t.TempDir())
+			for _, m := range tt.match {
+				if !matcher.Match(m, m == "node_modules") {
+					t.Errorf("expected %q to match", m)
+				}
+			}
+			for _, m := range tt.noMatch {
+				if matcher.Match(m, m == "node_modules") {
+					t.Errorf("expected %q not to match", m)
+				}
+			}
+		})
 	}
 }
 
 func mustResolveIgnore(t *testing.T, cmd *cli.Command, cfg *config.Config, path string) *ignore.Matcher {
 	t.Helper()
-	matcher, err := resolveIgnore(cmd, cfg, path, log.New(os.Stderr))
+	matcher, err := resolveIgnore(cmd, cfg, path, logger.New(io.Discard, logger.InfoLevel))
 	if err != nil {
 		t.Fatalf("resolveIgnore: %v", err)
 	}
@@ -338,7 +273,7 @@ func TestResolveBool(t *testing.T) {
 
 func TestLogSettings(t *testing.T) {
 	var out strings.Builder
-	logSettings(log.New(&out), "fw.toml", watcher.WatchOptions{
+	logSettings(logger.New(&out, logger.InfoLevel), "fw.toml", watcher.WatchOptions{
 		Commands:   []string{"go build", "go test ./..."},
 		Extensions: []string{".go"},
 		Restart:    true,
@@ -359,7 +294,7 @@ INFO Restart: on
 
 func TestLogSettingsDefaults(t *testing.T) {
 	var out strings.Builder
-	logSettings(log.New(&out), "", watcher.WatchOptions{}, nil, false)
+	logSettings(logger.New(&out, logger.InfoLevel), "", watcher.WatchOptions{}, nil, false)
 
 	if out.String() != "" {
 		t.Errorf("expected no output for defaults, got:\n%s", out.String())

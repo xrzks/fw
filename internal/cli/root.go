@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/charmbracelet/log"
 	"github.com/urfave/cli/v3"
 
 	"github.com/xrzks/fw/internal/config"
 	"github.com/xrzks/fw/internal/ignore"
+	"github.com/xrzks/fw/internal/logger"
 	"github.com/xrzks/fw/internal/watcher"
 )
 
@@ -81,20 +81,24 @@ func New(version string) *cli.Command {
 		OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error {
 			return fmt.Errorf("%w (see fw --help)", err)
 		},
-		Action: run,
+		Action: runRoot,
 	}
 }
 
-func run(ctx context.Context, cmd *cli.Command) error {
+func runRoot(ctx context.Context, cmd *cli.Command) error {
+	// The path is the only argument; urfave keeps the rest as plain args.
+	if cmd.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (see fw --help)", cmd.Args().First())
+	}
 	cfg, cfgFile, err := loadConfig(cmd)
 	if err != nil {
 		return err
 	}
 
-	logger := newLogger(cmd, cfg)
+	log := newLogger(cmd, cfg)
 
 	path := resolvePath(cmd, cfg)
-	ignorer, err := resolveIgnore(cmd, cfg, path, logger)
+	ignorer, err := resolveIgnore(cmd, cfg, path, log)
 	if err != nil {
 		return err
 	}
@@ -103,13 +107,15 @@ func run(ctx context.Context, cmd *cli.Command) error {
 		Commands:   resolveCommands(cmd, cfg),
 		Extensions: resolveExtensions(cmd, cfg),
 		Ignorer:    ignorer,
-		Logger:     logger,
+		Logger:     log,
+		Stdout:     cmd.Root().Writer,
+		Stderr:     cmd.Root().ErrWriter,
 		FailFast:   resolveBool(cmd, "fail-fast", cfg != nil && cfg.FailFast),
 		Restart:    resolveBool(cmd, "restart", cfg != nil && cfg.Restart),
 		ShowOutput: resolveBool(cmd, "show-output", cfg != nil && cfg.ShowOutput),
 	}
 
-	logSettings(logger, cfgFile, opts, resolveIgnorePatterns(cmd, cfg), resolveBool(cmd, "no-gitignore", cfg != nil && cfg.NoGitignore))
+	logSettings(log, cfgFile, opts, resolveIgnorePatterns(cmd, cfg), resolveBool(cmd, "no-gitignore", cfg != nil && cfg.NoGitignore))
 
 	return watcher.Watch(ctx, opts)
 }
@@ -130,33 +136,33 @@ func loadConfig(cmd *cli.Command) (*config.Config, string, error) {
 
 // logSettings logs every setting that differs from its default, so it's clear
 // what fw is about to do without reading the config file and flags.
-func logSettings(logger *log.Logger, cfgFile string, opts watcher.WatchOptions, ignore []string, noGitignore bool) {
+func logSettings(log *logger.Logger, cfgFile string, opts watcher.WatchOptions, ignore []string, noGitignore bool) {
 	if cfgFile != "" {
-		logger.Infof("Config: %s", cfgFile)
+		log.Infof("Config: %s", cfgFile)
 	}
 	for _, c := range opts.Commands {
-		logger.Infof("Command: %s", c)
+		log.Infof("Command: %s", c)
 	}
 	if len(opts.Extensions) > 0 {
-		logger.Infof("Extensions: %s", strings.Join(opts.Extensions, ", "))
+		log.Infof("Extensions: %s", strings.Join(opts.Extensions, ", "))
 	}
 	if len(ignore) > 0 {
-		logger.Infof("Ignore: %s", strings.Join(ignore, ", "))
+		log.Infof("Ignore: %s", strings.Join(ignore, ", "))
 	}
 	if noGitignore {
-		logger.Info("Gitignore: off")
+		log.Info("Gitignore: off")
 	}
 	if opts.Restart {
-		logger.Info("Restart: on")
+		log.Info("Restart: on")
 	}
 	if opts.FailFast {
-		logger.Info("Fail fast: on")
+		log.Info("Fail fast: on")
 	}
 	if opts.ShowOutput {
-		logger.Info("Show output: on")
+		log.Info("Show output: on")
 	}
-	if logger.GetLevel() == log.DebugLevel {
-		logger.Info("Debug: on")
+	if log.Level() == logger.DebugLevel {
+		log.Info("Debug: on")
 	}
 }
 
@@ -202,7 +208,7 @@ func resolveIgnorePatterns(cmd *cli.Command, cfg *config.Config) []string {
 // resolveIgnore builds the matcher for path. Patterns are applied in order of
 // increasing priority: the built-in .git, .gitignore files, the config file,
 // then --ignore flags.
-func resolveIgnore(cmd *cli.Command, cfg *config.Config, path string, logger *log.Logger) (*ignore.Matcher, error) {
+func resolveIgnore(cmd *cli.Command, cfg *config.Config, path string, log *logger.Logger) (*ignore.Matcher, error) {
 	root := path
 	if info, err := os.Stat(path); err == nil && !info.IsDir() {
 		root = filepath.Dir(path)
@@ -214,13 +220,13 @@ func resolveIgnore(cmd *cli.Command, cfg *config.Config, path string, logger *lo
 	m.Add([]string{".git"})
 
 	if resolveBool(cmd, "no-gitignore", cfg != nil && cfg.NoGitignore) {
-		logger.Debug(".gitignore loading disabled")
+		log.Debug(".gitignore loading disabled")
 	} else {
 		n, err := m.AddGitignore()
 		if err != nil {
-			logger.Warnf("Failed to read .gitignore files: %v", err)
+			log.Warnf("Failed to read .gitignore files: %v", err)
 		}
-		logger.Debugf("Loaded %d .gitignore patterns for %s", n, root)
+		log.Debugf("Loaded %d .gitignore patterns for %s", n, root)
 	}
 
 	m.Add(resolveIgnorePatterns(cmd, cfg))
@@ -236,17 +242,15 @@ func resolveBool(cmd *cli.Command, name string, fromConfig bool) bool {
 	return fromConfig
 }
 
-func newLogger(cmd *cli.Command, cfg *config.Config) *log.Logger {
+func newLogger(cmd *cli.Command, cfg *config.Config) *logger.Logger {
 	debug := cmd.Bool("debug")
 	if !debug && cfg != nil {
 		debug = cfg.Debug
 	}
 
-	logger := log.New(os.Stderr)
+	level := logger.InfoLevel
 	if debug {
-		logger.SetLevel(log.DebugLevel)
-	} else {
-		logger.SetLevel(log.InfoLevel)
+		level = logger.DebugLevel
 	}
-	return logger
+	return logger.New(cmd.Root().ErrWriter, level)
 }

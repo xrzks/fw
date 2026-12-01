@@ -20,13 +20,6 @@ type Matcher struct {
 	patterns []gitignore.Pattern
 }
 
-// New returns a matcher with the given patterns anchored at the watch root.
-func New(patterns []string) *Matcher {
-	m := &Matcher{}
-	m.Add(patterns)
-	return m
-}
-
 // NewForRoot returns an empty matcher for the watch root. If root is inside a
 // git repository, .gitignore files are resolved relative to the repository
 // root so that ignore rules from parent directories apply.
@@ -118,7 +111,7 @@ func readIgnoreFile(path string, domain []string) []gitignore.Pattern {
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var patterns []gitignore.Pattern
 	scanner := bufio.NewScanner(f)

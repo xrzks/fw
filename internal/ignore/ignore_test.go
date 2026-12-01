@@ -7,19 +7,19 @@ import (
 )
 
 func TestMatchEmptyPatterns(t *testing.T) {
-	m := New(nil)
+	m := newMatcher(nil)
 	if m.Match("foo.go", false) {
 		t.Error("empty matcher should not match anything")
 	}
 
-	m = New([]string{})
+	m = newMatcher([]string{})
 	if m.Match("foo.go", false) {
 		t.Error("empty matcher should not match anything")
 	}
 }
 
 func TestMatchSimpleGlob(t *testing.T) {
-	m := New([]string{"*.log"})
+	m := newMatcher([]string{"*.log"})
 	tests := []struct {
 		path string
 		want bool
@@ -37,7 +37,7 @@ func TestMatchSimpleGlob(t *testing.T) {
 }
 
 func TestMatchDirectoryName(t *testing.T) {
-	m := New([]string{"node_modules"})
+	m := newMatcher([]string{"node_modules"})
 	tests := []struct {
 		path string
 		want bool
@@ -55,7 +55,7 @@ func TestMatchDirectoryName(t *testing.T) {
 }
 
 func TestMatchAbsolutePathPattern(t *testing.T) {
-	m := New([]string{"/vendor"})
+	m := newMatcher([]string{"/vendor"})
 	tests := []struct {
 		path string
 		want bool
@@ -72,7 +72,7 @@ func TestMatchAbsolutePathPattern(t *testing.T) {
 }
 
 func TestMatchTrailingSlash(t *testing.T) {
-	m := New([]string{"dist/"})
+	m := newMatcher([]string{"dist/"})
 	tests := []struct {
 		path string
 		want bool
@@ -90,7 +90,7 @@ func TestMatchTrailingSlash(t *testing.T) {
 }
 
 func TestMatchMultiplePatterns(t *testing.T) {
-	m := New([]string{"*.log", "node_modules", ".git"})
+	m := newMatcher([]string{"*.log", "node_modules", ".git"})
 	tests := []struct {
 		path string
 		want bool
@@ -109,7 +109,7 @@ func TestMatchMultiplePatterns(t *testing.T) {
 }
 
 func TestMatchQuestionMark(t *testing.T) {
-	m := New([]string{"test?.go"})
+	m := newMatcher([]string{"test?.go"})
 	tests := []struct {
 		path string
 		want bool
@@ -127,7 +127,7 @@ func TestMatchQuestionMark(t *testing.T) {
 }
 
 func TestMatchNegation(t *testing.T) {
-	m := New([]string{"*.log", "!error.log"})
+	m := newMatcher([]string{"*.log", "!error.log"})
 	tests := []struct {
 		path string
 		want bool
@@ -145,7 +145,7 @@ func TestMatchNegation(t *testing.T) {
 }
 
 func TestMatchNegationDirectory(t *testing.T) {
-	m := New([]string{"node_modules", "!node_modules/important"})
+	m := newMatcher([]string{"node_modules", "!node_modules/important"})
 	tests := []struct {
 		path string
 		want bool
@@ -163,7 +163,7 @@ func TestMatchNegationDirectory(t *testing.T) {
 }
 
 func TestMatchNegationReinclude(t *testing.T) {
-	m := New([]string{"*.log", "!*.log", "important.log"})
+	m := newMatcher([]string{"*.log", "!*.log", "important.log"})
 	tests := []struct {
 		path string
 		want bool
@@ -180,7 +180,7 @@ func TestMatchNegationReinclude(t *testing.T) {
 }
 
 func TestMatchNegationOnly(t *testing.T) {
-	m := New([]string{"!*.log"})
+	m := newMatcher([]string{"!*.log"})
 	if m.Match("debug.log", false) {
 		t.Error("negation-only pattern with no prior match should not match")
 	}
@@ -190,7 +190,7 @@ func TestMatchNegationOnly(t *testing.T) {
 }
 
 func TestMatchWindowsPaths(t *testing.T) {
-	m := New([]string{"node_modules", "*.log"})
+	m := newMatcher([]string{"node_modules", "*.log"})
 	if !m.Match(`node_modules\react\index.js`, false) {
 		t.Error("should match Windows-style paths")
 	}
@@ -200,7 +200,7 @@ func TestMatchWindowsPaths(t *testing.T) {
 }
 
 func TestMatchTrailingSlashDirectory(t *testing.T) {
-	m := New([]string{"build/"})
+	m := newMatcher([]string{"build/"})
 	if !m.Match("build", true) {
 		t.Error("dir-only pattern should match the directory itself")
 	}
@@ -223,14 +223,14 @@ func TestMatchDoubleStar(t *testing.T) {
 		{"a/**", "a/b/c.go", true},
 	}
 	for _, tt := range tests {
-		if got := New([]string{tt.pattern}).Match(tt.path, false); got != tt.want {
+		if got := newMatcher([]string{tt.pattern}).Match(tt.path, false); got != tt.want {
 			t.Errorf("%q: Match(%q) = %v, want %v", tt.pattern, tt.path, got, tt.want)
 		}
 	}
 }
 
 func TestMatchRoot(t *testing.T) {
-	m := New([]string{"*"})
+	m := newMatcher([]string{"*"})
 	if m.Match(".", true) || m.Match("", true) {
 		t.Error("watch root itself should never be ignored")
 	}
@@ -316,4 +316,11 @@ func TestAddGitignoreFromRepoRoot(t *testing.T) {
 			t.Errorf("Match(%q) = %v, want %v", tt.path, got, tt.want)
 		}
 	}
+}
+
+// newMatcher returns a matcher with patterns anchored at the watch root.
+func newMatcher(patterns []string) *Matcher {
+	m := &Matcher{}
+	m.Add(patterns)
+	return m
 }

@@ -18,7 +18,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := cli.New(buildVersion()).Run(ctx, os.Args); err != nil {
+	err := cli.New(buildVersion()).Run(ctx, os.Args)
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		// Interrupted: the user already knows, so exit quietly with 128+SIGINT.
+		os.Exit(130)
+	default:
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
