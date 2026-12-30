@@ -11,10 +11,22 @@ go install github.com/xrzks/fw@latest
 
 Requires Go 1.27 or newer.
 
+For tab completion, install the completion script:
+
+```sh
+# fish
+fw completion fish > ~/.config/fish/completions/fw.fish
+# bash, in ~/.bashrc
+source <(fw completion bash)
+# zsh, in ~/.zshrc, after compinit
+source <(fw completion zsh)
+```
+
 ## Usage
 
 ```text
 fw [options] [path]
+fw completion <bash|zsh|fish>
 ```
 
 `path` defaults to `path` from the config file, then the current directory. On
@@ -49,6 +61,13 @@ fw -e .go -f -c "go build ./..." -c "go test ./..."
 # run a long-lived process and restart it on every change
 fw -r -e .go -c "go run ./cmd/server"
 ```
+
+## Commands
+
+### `completion`
+
+Prints the completion script for `bash`, `zsh` or `fish` (see Install). To watch
+a path named `completion`, write `./completion`.
 
 ## Configuration
 
