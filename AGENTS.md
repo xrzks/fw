@@ -11,6 +11,7 @@ Watches files and runs commands on change, on urfave/cli v3 and fsnotify.
   errors end with a pointer to `--help`.
 - Config and state paths come from `internal/config` (XDG); never hardcode
   `~/.config`.
+- Command tests go through the `run` helper in `internal/cli/root_test.go`.
 - Update the README's Usage, Options and Commands with every flag or command
   change.
 

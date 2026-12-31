@@ -1,6 +1,6 @@
 module github.com/xrzks/fw
 
-go 1.27.4
+go 1.27.5
 
 require (
 	charm.land/lipgloss/v2 v2.1.1
@@ -8,7 +8,7 @@ require (
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/go-git/go-billy/v5 v5.9.2
 	github.com/go-git/go-git/v5 v5.19.3
-	github.com/urfave/cli/v3 v3.14.0
+	github.com/urfave/cli/v3 v3.17.1
 )
 
 require (
