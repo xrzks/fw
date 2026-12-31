@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -223,13 +224,77 @@ func TestAddWatchDir(t *testing.T) {
 
 	logger := newTestLogger()
 
-	count, err := addWatchDir(watcher, dir, new(ignore.Matcher), logger)
+	count, err := addWatchDir(watcher, dir, dir, new(ignore.Matcher), logger)
 	if err != nil {
 		t.Fatalf("addWatchDir failed: %v", err)
 	}
 
 	if count != 3 {
 		t.Errorf("expected 3 directories watched, got %d", count)
+	}
+}
+
+func TestAddWatchDirMatchesPatternsFromTheRoot(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"cmd/fw", "cmd/out"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = watcher.Close() }()
+	ignorer := new(ignore.Matcher)
+	ignorer.Add([]string{"/fw", "/cmd/out"})
+
+	if _, err := addWatchDir(watcher, root, filepath.Join(root, "cmd"), ignorer, newTestLogger()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(root, "cmd"), filepath.Join(root, "cmd/fw")}
+	if got := watcher.WatchList(); len(got) != 2 || !slices.Contains(got, want[0]) || !slices.Contains(got, want[1]) {
+		t.Errorf("watching %q, want %q", got, want)
+	}
+}
+
+func TestWatchDirectoryMovedIn(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	runs := filepath.Join(outside, "runs")
+	for _, name := range []string{"docs/readme.md", "pkg/sub/a.go"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(outside, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outside, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Watch(ctx, WatchOptions{
+			Path: dir, Commands: []string{"echo run >> " + runs}, Extensions: []string{"go"},
+			Ignorer: newTestIgnorer(), Logger: newTestLogger(),
+		})
+	}()
+	time.Sleep(200 * time.Millisecond)
+
+	if err := os.Rename(filepath.Join(outside, "docs"), filepath.Join(dir, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForLines(runs, 1, time.Second); err == nil {
+		t.Error("ran for a directory without .go files")
+	}
+	if err := os.Rename(filepath.Join(outside, "pkg"), filepath.Join(dir, "pkg")); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForLines(runs, 1, 3*time.Second); err != nil {
+		t.Error("did not run for a directory with a .go file")
+	}
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatal(err)
 	}
 }
 

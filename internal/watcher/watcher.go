@@ -72,7 +72,7 @@ func Watch(ctx context.Context, opts WatchOptions) error {
 		}
 		logger.Infof("Watching %s: %s", pt, path)
 	} else {
-		watchedCount, err := addWatchDir(watcher, path, ignorer, logger)
+		watchedCount, err := addWatchDir(watcher, path, path, ignorer, logger)
 		if err != nil {
 			return fmt.Errorf("failed to watch path %q: %w", path, err)
 		}
@@ -135,11 +135,18 @@ func Watch(ctx context.Context, opts WatchOptions) error {
 					logger.Debugf("Skipping ignored new directory %q", eventRel)
 					continue
 				}
-				count, err := addWatchDir(watcher, event.Name, ignorer, logger)
+				count, err := addWatchDir(watcher, path, event.Name, ignorer, logger)
 				if err != nil {
 					logger.Errorf("Failed to watch new directory %q: %v", event.Name, err)
 				} else {
 					logger.Debugf("Watching new directory: %s (%d subdirectories)", event.Name, count)
+				}
+				// Files that were there before the watch, as after a move or a
+				// git checkout, send no events of their own.
+				if file := findMatch(path, event.Name, normalizedExts, ignorer); file != "" {
+					event.Name = file
+					debouncer.Trigger(event)
+					continue
 				}
 			}
 
@@ -212,10 +219,35 @@ func getPathType(path string) (string, error) {
 	return "directory", nil
 }
 
-func addWatchDir(watcher *fsnotify.Watcher, root string, ignorer *ignore.Matcher, logger *logger.Logger) (int, error) {
+// findMatch returns the first file below dir that the extension filter and the
+// ignore patterns let through, or "" if there is none.
+func findMatch(root, dir string, exts map[string]bool, ignorer *ignore.Matcher) string {
+	found := ""
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // what can't be read can't match
+		}
+		if rel, relErr := filepath.Rel(root, path); relErr == nil && ignorer.Match(rel, d.IsDir()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.IsDir() && matchExtension(path, exts) {
+			found = path
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+// addWatchDir watches dir and the directories below it, except ignored ones.
+// Ignore patterns are relative to root, the watch root.
+func addWatchDir(watcher *fsnotify.Watcher, root, dir string, ignorer *ignore.Matcher, logger *logger.Logger) (int, error) {
 	var count, failed int
 	var firstErr error
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			logger.Debugf("Skipping inaccessible path %q: %v", path, err)
 			return nil
